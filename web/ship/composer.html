@@ -349,6 +349,15 @@
         <h2>SELECTED TRACK MIX &amp; POSITION <span id="devTypeBadge">—</span></h2>
         <div id="selTrackTitle" style="font-family:var(--mono);font-size:11px;font-weight:800;color:#fef08a;margin-bottom:6px;">Select a track</div>
         <div class="row"><label>Track Volume</label><input type="range" id="trVol" min="0" max="1.25" step="0.02" value="0.9" /><span class="val" id="vTrVol">90%</span></div>
+        <div class="row">
+          <label title="Clip Start Beat (drag left edge of clip to trim, or edit here to move clip start)">✂️ Clip Start</label>
+          <div style="display:flex;gap:3px;align-items:center">
+            <button id="btnClipStartMinus" class="mini" title="Nudge clip start earlier by 1 beat">−1</button>
+            <input type="number" id="trClipStart" min="0" max="252" step="0.5" value="0" style="width:52px;text-align:center" title="Clip Start Beat" />
+            <button id="btnClipStartPlus" class="mini" title="Nudge clip start later by 1 beat">+1</button>
+          </div>
+          <span class="val" id="vTrClipStart">B1.0</span>
+        </div>
         <div class="row"><label>Stage X (L↔R)</label><input type="range" id="trSx" min="0.05" max="0.95" step="0.01" value="0.5" /><span class="val" id="vTrSx">C</span></div>
         <div class="row"><label>Stage Y (Depth)</label><input type="range" id="trSy" min="0.1" max="1.0" step="0.02" value="0.65" /><span class="val" id="vTrSy">65%</span></div>
         <div class="row"><label>✂️ Highpass Mix</label><input type="range" id="trHp" min="0" max="500" step="5" value="0" /><span class="val" id="vTrHp">OFF</span></div>
@@ -890,6 +899,11 @@
     $('selTrackTitle').textContent = `${tr.icon} ${tr.name}`;
     $('devTypeBadge').textContent = (tr.sidechainTrigger ? '💥 SC TRIG' : (tr.type || 'sample').toUpperCase());
     $('trVol').value = tr.vol; $('vTrVol').textContent = Math.round(tr.vol * 100) + '%';
+    const curStart = getTrackClipStartBeat(tr);
+    if ($('trClipStart')) {
+      $('trClipStart').value = String(Math.round(curStart * 100) / 100);
+      $('vTrClipStart').textContent = `B${(curStart / 4 + 1).toFixed(1)}`;
+    }
     const sx = tr.sx != null ? tr.sx : (tr.pan / 1.82 + 0.5);
     const sy = tr.sy != null ? tr.sy : 0.65;
     $('trSx').value = sx; $('vTrSx').textContent = Math.abs(sx - 0.5) < 0.04 ? 'C' : (sx < 0.5 ? `L${Math.round((0.5 - sx) * 200)}` : `R${Math.round((sx - 0.5) * 200)}`);
@@ -1056,12 +1070,8 @@
         }
         ctx.restore();
       } else if (tr.notes.length > 0) {
-        const minB = tr.notes.reduce((m, n) => Math.min(m, n.b), Infinity);
-        const maxB = tr.notes.reduce((m, n) => Math.max(m, n.b + n.d), 0);
-        const clipStart = Math.max(0, Math.floor(minB * 2) / 2);
-        const clipEnd = Math.min(g.totalBeats, Math.max(clipStart + 2, Math.ceil(maxB * 2) / 2));
-        const cx = beatToX(clipStart, g);
-        const cw = Math.max(36, beatToX(clipEnd, g) - cx);
+        const bnd = getTrackClipBoundsPx(tr, g);
+        const cx = bnd.cx, cw = bnd.cw;
         const cy = y + 5, ch = g.laneH - 10;
 
         ctx.save();
@@ -1075,9 +1085,10 @@
         ctx.fillStyle = tr.col;
         ctx.globalAlpha = muted ? 0.25 : 0.26;
         ctx.fillRect(cx + 1, cy + 1, cw - 2, 15);
-        // Ableton right-edge loop/trim drag handle
-        ctx.globalAlpha = muted ? 0.3 : 0.85;
+        // Ableton left-edge start-trim handle + right-edge loop/trim drag handle!
+        ctx.globalAlpha = muted ? 0.3 : 0.9;
         ctx.fillStyle = tr.col;
+        ctx.fillRect(cx + 1, cy + 16, 3, Math.max(8, ch - 20));
         ctx.fillRect(cx + cw - 4, cy + 16, 3, Math.max(8, ch - 20));
         ctx.globalAlpha = muted ? 0.45 : 1.0;
         ctx.fillStyle = '#f8fafc'; ctx.font = 'bold 9px monospace';
@@ -1143,20 +1154,74 @@
     $('startLineReadout').textContent = `${state.projectName || 'Composition'} · Start: Bar ${(state.startBeat / 4 + 1).toFixed(2)} · Playhead: ${state.curBeat.toFixed(2)} · Zoom ${Math.round(_zoomX * 100)}%`;
   }
 
-  // ---- CANVAS & RULER INTERACTION: START LINE, LOOP BRACE, AUTOMATION, MOVE/ALT-COPY/EDGE-LOOP CLIP, DOUBLE-CLICK ----
-  let dragMode = null; // 'start' | 'loop' | 'auto_pt' | 'clip' | 'copy_clip' | 'loop_edge' | 'sample_clip'
+  // ---- CANVAS & RULER INTERACTION: START LINE, LOOP BRACE, AUTOMATION, MOVE/ALT-COPY/LEFT-TRIM/RIGHT-LOOP CLIP, DOUBLE-CLICK ----
+  let dragMode = null; // 'start' | 'loop' | 'auto_pt' | 'clip' | 'copy_clip' | 'trim_left' | 'loop_edge' | 'sample_clip'
   let dragTrack = null, dragOriginX = 0, dragOrigBeats = null, dragOrigNotesCopy = null, dragLoopAnchor = 0;
-  let dragPhraseStart = 0, dragPhraseLen = 4;
+  let dragPhraseStart = 0, dragPhraseLen = 4, dragOrigClipEnd = 4;
   let dragAutoLane = null, dragAutoPt = null, dragAutoTop = 0, dragAutoH = 1;
+
+  function getTrackClipStartBeat(tr) {
+    if (!tr) return 0;
+    if (tr.type === 'audio_sample') return Math.max(0, tr.sampleStartBeat || 0);
+    if (!tr.notes || !tr.notes.length) return Math.max(0, tr.clipStartBeat || 0);
+    const minB = tr.notes.reduce((m, n) => Math.min(m, n.b), Infinity);
+    const inferred = Math.max(0, Math.floor(minB * 2) / 2);
+    return (typeof tr.clipStartBeat === 'number' && Number.isFinite(tr.clipStartBeat))
+      ? Math.max(0, Math.min(minB, tr.clipStartBeat))
+      : inferred;
+  }
+
+  function applyNonDestructiveLeftTrim(tr, targetStartBeat) {
+    if (!tr) return;
+    if (!Array.isArray(tr._clipSourceNotes) || !tr._clipSourceNotes.length) {
+      tr._clipSourceNotes = (tr.notes || []).map((n) => ({ ...n }));
+    }
+    const src = tr._clipSourceNotes;
+    if (!src.length) return;
+    const maxEnd = src.reduce((m, n) => Math.max(m, n.b + n.d), 0);
+    const clampedStart = Math.max(0, Math.min(Math.max(0, maxEnd - 0.25), Math.round(targetStartBeat * 1000) / 1000));
+    const trimmed = [];
+    for (const n of src) {
+      const end = n.b + n.d;
+      if (end <= clampedStart + 0.001) continue;
+      if (n.b < clampedStart) {
+        const nd = Math.max(0.125, Math.round((end - clampedStart) * 1000) / 1000);
+        trimmed.push({ ...n, b: clampedStart, d: nd });
+      } else {
+        trimmed.push({ ...n });
+      }
+    }
+    if (trimmed.length) {
+      tr.notes = trimmed;
+      tr.clipStartBeat = clampedStart;
+    }
+  }
+
+  function shiftTrackClipStartTo(tr, newStartBeat) {
+    if (!tr) return;
+    const target = Math.max(0, Math.round(newStartBeat * 1000) / 1000);
+    if (tr.type === 'audio_sample') {
+      tr.sampleStartBeat = target;
+      return;
+    }
+    if (!tr.notes || !tr.notes.length) { tr.clipStartBeat = target; return; }
+    const curStart = getTrackClipStartBeat(tr);
+    const delta = target - curStart;
+    tr.notes.forEach((n) => { n.b = Math.max(0, Math.round((n.b + delta) * 1000) / 1000); });
+    if (Array.isArray(tr._clipSourceNotes)) {
+      tr._clipSourceNotes.forEach((n) => { n.b = Math.max(0, Math.round((n.b + delta) * 1000) / 1000); });
+    }
+    tr.clipStartBeat = target;
+  }
 
   function getTrackClipBoundsPx(tr, g) {
     if (!tr || !tr.notes || !tr.notes.length) return null;
     const minB = tr.notes.reduce((m, n) => Math.min(m, n.b), Infinity);
     const maxB = tr.notes.reduce((m, n) => Math.max(m, n.b + n.d), 0);
-    const clipStart = Math.max(0, Math.floor(minB * 2) / 2);
-    const clipEnd = Math.min(g.totalBeats, Math.max(clipStart + 2, Math.ceil(maxB * 2) / 2));
+    const clipStart = getTrackClipStartBeat(tr);
+    const clipEnd = Math.min(g.totalBeats, Math.max(clipStart + 1, Math.ceil(maxB * 2) / 2));
     const cx = beatToX(clipStart, g);
-    const cw = Math.max(36, beatToX(clipEnd, g) - cx);
+    const cw = Math.max(24, beatToX(clipEnd, g) - cx);
     return { clipStart, clipEnd, cx, cw, endX: cx + cw };
   }
 
@@ -1193,22 +1258,29 @@
 
   const arrCv = $('arrCanvas');
   arrCv.addEventListener('mousedown', (e) => {
+    if (e.button === 2) return;
     const r = arrCv.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
     const g = arrGeom();
     const sx = beatToX(state.startBeat, g);
 
-    if (Math.abs(x - sx) < 7) {
+    const ti = Math.floor(y / g.laneH);
+    const tr = g.visibleTracks[ti];
+
+    // Check clip left/right edge handles FIRST so the orange Start Line at Beat 0 NEVER steals clip-start drags!
+    const bounds = tr && tr.type !== 'audio_sample' ? getTrackClipBoundsPx(tr, g) : null;
+    const hitLeftEdge = !!(bounds && !e.altKey && x >= bounds.cx - 7 && x <= bounds.cx + 12);
+    const hitRightEdge = !!(bounds && !e.altKey && x >= bounds.endX - 11 && x <= bounds.endX + 7);
+
+    if (!hitLeftEdge && !hitRightEdge && Math.abs(x - sx) < 6) {
       dragMode = 'start';
-      const b = Math.round(xToBeat(x, g) * 2) / 2;
+      const b = snapBeatVal(xToBeat(x, g));
       state.startBeat = b;
       if (!state.playing) state.curBeat = b;
       saveUi(); drawArrangement();
       return;
     }
 
-    const ti = Math.floor(y / g.laneH);
-    const tr = g.visibleTracks[ti];
     if (!tr) return;
     state.selUid = tr.uid;
     renderTrackList(); renderInspector(); drawArrangement();
@@ -1238,8 +1310,15 @@
     }
 
     if (tr.notes.length > 0 || tr.type === 'audio_sample') {
-      const bounds = tr.type !== 'audio_sample' ? getTrackClipBoundsPx(tr, g) : null;
-      if (bounds && !e.altKey && x >= bounds.endX - 11 && x <= bounds.endX + 7) {
+      if (hitLeftEdge) {
+        dragMode = 'trim_left';
+        dragTrack = tr;
+        dragOriginX = x;
+        if (!Array.isArray(tr._clipSourceNotes) || !tr._clipSourceNotes.length) {
+          tr._clipSourceNotes = tr.notes.map((n) => ({ ...n }));
+        }
+        dragOrigClipEnd = bounds.clipEnd;
+      } else if (hitRightEdge) {
         dragMode = 'loop_edge';
         dragTrack = tr;
         dragOriginX = x;
@@ -1251,7 +1330,8 @@
         dragTrack = tr;
         dragOriginX = x;
         dragOrigBeats = tr.type === 'audio_sample' ? [tr.sampleStartBeat || 0] : tr.notes.map((n) => n.b);
-        dragOrigNotesCopy = dragMode === 'copy_clip' ? tr.notes.map((n) => ({ ...n })) : null;
+        dragOrigNotesCopy = dragMode === 'copy_clip' ? tr.notes.map((n) => ({ ...n })) : (Array.isArray(tr._clipSourceNotes) ? tr._clipSourceNotes.map((n) => ({ ...n })) : null);
+        dragPhraseStart = bounds ? bounds.clipStart : 0;
       }
     }
   });
@@ -1264,7 +1344,7 @@
     const ti = Math.floor(y / g.laneH);
     const tr = g.visibleTracks[ti];
     const bounds = tr && tr.type !== 'audio_sample' ? getTrackClipBoundsPx(tr, g) : null;
-    if (bounds && x >= bounds.endX - 11 && x <= bounds.endX + 7) arrCv.style.cursor = 'ew-resize';
+    if (bounds && ((x >= bounds.cx - 7 && x <= bounds.cx + 12) || (x >= bounds.endX - 11 && x <= bounds.endX + 7))) arrCv.style.cursor = 'ew-resize';
     else if (bounds && x >= bounds.cx && x <= bounds.endX) arrCv.style.cursor = e.altKey ? 'copy' : 'grab';
     else arrCv.style.cursor = 'default';
   });
@@ -1294,6 +1374,15 @@
       const delta = snapBeatVal(Math.max(0, dragOrigBeats[0] + ((x - dragOriginX) / g.pxPerBeat))) - dragOrigBeats[0];
       dragTrack.sampleStartBeat = Math.max(0, dragOrigBeats[0] + delta);
       drawArrangement();
+    } else if (dragMode === 'trim_left' && dragTrack) {
+      const targetStart = snapBeatVal(xToBeat(x, g));
+      applyNonDestructiveLeftTrim(dragTrack, targetStart);
+      if (dragTrack.uid === state.selUid && $('trClipStart')) {
+        const cs = getTrackClipStartBeat(dragTrack);
+        $('trClipStart').value = String(Math.round(cs * 100) / 100);
+        $('vTrClipStart').textContent = `B${(cs / 4 + 1).toFixed(1)}`;
+      }
+      drawArrangement();
     } else if (dragMode === 'loop_edge' && dragTrack && dragOrigNotesCopy) {
       const rawEnd = snapBeatVal(xToBeat(x, g));
       const targetEnd = Math.max(dragPhraseStart + 1, Math.min(256, rawEnd));
@@ -1321,6 +1410,10 @@
       const clampedDelta = Math.max(-minOrig, delta);
       if (dragMode === 'clip') {
         dragTrack.notes.forEach((n, idx) => { n.b = Math.max(0, Math.round((dragOrigBeats[idx] + clampedDelta) * 1000) / 1000); });
+        if (dragOrigNotesCopy && Array.isArray(dragTrack._clipSourceNotes)) {
+          dragTrack._clipSourceNotes = dragOrigNotesCopy.map((n) => ({ ...n, b: Math.max(0, Math.round((n.b + clampedDelta) * 1000) / 1000) }));
+        }
+        dragTrack.clipStartBeat = Math.max(0, Math.round((dragPhraseStart + clampedDelta) * 1000) / 1000);
       }
       const ti = Math.floor(y / g.laneH);
       hoverTargetTrackIdx = (ti >= 0 && ti < g.visibleTracks.length && g.visibleTracks[ti].type !== 'audio_sample') ? ti : -1;
@@ -1342,7 +1435,13 @@
     if (dragMode === 'loop') toast('🔁 Set Ableton Loop Brace');
     if (dragMode === 'auto_pt') { commitHistoryNow('Edit Automation Curve'); toast('Updated automation curve (⌘Z to Undo)'); }
     if (dragMode === 'sample_clip') { commitHistoryNow('Move Audio Sample Clip'); toast('Moved audio sample clip (⌘Z to Undo)'); }
+    if (dragMode === 'trim_left' && dragTrack) {
+      renderAll();
+      commitHistoryNow(`Trim Clip Start: ${dragTrack.name}`);
+      toast(`✂️ Trimmed start of "${dragTrack.name}" to Beat ${getTrackClipStartBeat(dragTrack).toFixed(2)} (drag left to un-trim · ⌘Z to Undo)`);
+    }
     if (dragMode === 'loop_edge' && dragTrack) {
+      dragTrack._clipSourceNotes = dragTrack.notes.map((n) => ({ ...n }));
       renderAll();
       commitHistoryNow(`Loop / Trim Clip: ${dragTrack.name}`);
       toast(`🔁 Looped/trimmed "${dragTrack.name}" (${dragTrack.notes.length} notes · ⌘Z to Undo)`);
@@ -1752,6 +1851,25 @@
       }
     };
 
+    $('trClipStart').onchange = (e) => {
+      const tr = getSelTrack(); if (!tr) return;
+      const val = Math.max(0, parseFloat(e.target.value) || 0);
+      shiftTrackClipStartTo(tr, val);
+      renderAll(); commitHistoryNow(`Set Clip Start: ${tr.name}`);
+      toast(`✂️ Set "${tr.name}" start to Beat ${val.toFixed(1)} (⌘Z Undo)`);
+    };
+    $('btnClipStartMinus').onclick = () => {
+      const tr = getSelTrack(); if (!tr) return;
+      const next = Math.max(0, getTrackClipStartBeat(tr) - 1);
+      shiftTrackClipStartTo(tr, next);
+      renderAll(); commitHistoryNow(`Move Clip Start -1: ${tr.name}`);
+    };
+    $('btnClipStartPlus').onclick = () => {
+      const tr = getSelTrack(); if (!tr) return;
+      const next = getTrackClipStartBeat(tr) + 1;
+      shiftTrackClipStartTo(tr, next);
+      renderAll(); commitHistoryNow(`Move Clip Start +1: ${tr.name}`);
+    };
     $('btnNewProject').onclick = startNewProjectFromScratch;
     $('btnNewProjectSide').onclick = startNewProjectFromScratch;
     $('btnDelSelTrackTop').onclick = () => { const tr = getSelTrack(); if (tr) deleteTrackByUid(tr.uid); };
@@ -1891,6 +2009,8 @@
         { lbl: '⧉ Duplicate Clip', k: '⌘D', fn: () => duplicateSelectedClip() },
         { lbl: '🔁 Loop Clip Across Song', k: '', fn: () => loopSelectedClipAcrossBars() },
         { lbl: '✂️ Split at Start Line', k: '⌘E', fn: () => splitSelectedClipAtPlayhead() },
+        { lbl: '✂️ Trim Clip Start to Playhead', k: '', fn: () => { applyNonDestructiveLeftTrim(tr, state.startBeat); renderAll(); commitHistoryNow(`Trim Start: ${tr.name}`); toast(`✂️ Trimmed start to Beat ${state.startBeat.toFixed(1)} (⌘Z Undo)`); } },
+        { lbl: '⏮ Move Clip Start to Playhead', k: '', fn: () => { shiftTrackClipStartTo(tr, state.startBeat); renderAll(); commitHistoryNow(`Move Start: ${tr.name}`); toast(`⏮ Moved clip start to Beat ${state.startBeat.toFixed(1)} (⌘Z Undo)`); } },
         { sep: true },
         { lbl: '⬆️ Transpose +12 (Octave Up)', k: '', fn: () => { tr.notes = MT.transposeNotes(tr.notes, 12); renderAll(); commitHistoryNow(`Transpose +12: ${tr.name}`); toast('Transposed +12st (⌘Z Undo)'); } },
         { lbl: '⬇️ Transpose −12 (Octave Down)', k: '', fn: () => { tr.notes = MT.transposeNotes(tr.notes, -12); renderAll(); commitHistoryNow(`Transpose -12: ${tr.name}`); toast('Transposed −12st (⌘Z Undo)'); } },
