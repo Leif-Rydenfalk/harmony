@@ -44,7 +44,9 @@
   .card h2 { margin: 0 0 6px 0; font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--cyan); display: flex; justify-content: space-between; align-items: center; }
   .card h2 span { font-size: 8.5px; color: var(--muted); text-transform: none; }
 
-  .mel-list, .inst-pick-list { display: flex; flex-direction: column; gap: 4px; }
+  .mel-list, .inst-pick-list { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; min-height: 0; max-height: 360px; padding-right: 3px; }
+  .mel-list::-webkit-scrollbar, .inst-pick-list::-webkit-scrollbar { width: 6px; }
+  .mel-list::-webkit-scrollbar-thumb, .inst-pick-list::-webkit-scrollbar-thumb { background: #2c3a5e; border-radius: 3px; }
   .item-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px; border-radius: 5px; background: #0a0e18; border: 1px solid var(--line); cursor: pointer; }
   .item-row:hover { border-color: var(--line-hi); background: #121a2d; }
   .item-row.active { border-color: var(--cyan); background: rgba(56,189,248,0.14); }
@@ -53,10 +55,15 @@
   .item-sub { display: block; font-size: 8.2px; color: var(--muted); margin-top: 1px; font-weight: 400; }
   .pill-tag { font-family: var(--mono); font-size: 7.8px; padding: 1px 5px; border-radius: 3px; background: rgba(167,139,250,0.14); border: 1px solid rgba(167,139,250,0.4); color: #ddd6fe; }
 
-  .center-col { display: grid; grid-template-rows: auto 1fr 94px; gap: 6px; overflow: hidden; min-height: 0; }
+  .center-col { display: grid; grid-template-rows: auto 1fr 22px 86px; gap: 5px; overflow: hidden; min-height: 0; }
   .pr-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 5px; flex-wrap: wrap; background: #0d121f; border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
   .pr-group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-  .pr-wrap { position: relative; background: #060911; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .pr-stage { display: grid; grid-template-columns: 1fr 20px; gap: 4px; min-height: 0; overflow: hidden; }
+  .pr-wrap { position: relative; background: #060911; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; min-height: 0; }
+  .pr-vscroll-col { display: flex; flex-direction: column; align-items: center; justify-content: center; background: #0a0f1c; border: 1px solid var(--line); border-radius: 6px; padding: 4px 0; }
+  .pr-vscroll-col input[type="range"] { writing-mode: vertical-lr; direction: rtl; height: 100%; width: 14px; accent-color: var(--cyan); margin: 0; }
+  .pr-hscroll-bar { display: flex; align-items: center; gap: 6px; background: #0a0f1c; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-family: var(--mono); font-size: 8.5px; color: var(--muted); }
+  .pr-hscroll-bar input[type="range"] { flex: 1; accent-color: var(--amber); margin: 0; height: 12px; }
   canvas#prCanvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
   .vel-wrap { position: relative; background: #080c16; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
   canvas#velCanvas { width: 100%; height: 100%; display: block; cursor: ns-resize; }
@@ -104,7 +111,7 @@
       <button id="btnRec" class="rec">⏺ REC MIDI</button>
       <button id="btnStopAll" class="stop-all">⏹ STOP ALL</button>
       <input type="number" id="inpBpm" min="40" max="200" value="76" style="width:46px" title="BPM" />
-      <select id="selBars" style="width:60px"><option value="2">2 Bars</option><option value="4" selected>4 Bars</option><option value="8">8 Bars</option></select>
+      <select id="selBars" style="width:66px"><option value="2">2 Bars</option><option value="4" selected>4 Bars</option><option value="8">8 Bars</option><option value="16">16 Bars</option><option value="32">32 Bars</option></select>
       <select id="selRootKey" style="width:48px">
         <option value="0">C</option><option value="1">C#</option><option value="2" selected>D</option><option value="3">D#</option>
         <option value="4">E</option><option value="5">F</option><option value="6">F#</option><option value="7">G</option>
@@ -116,7 +123,11 @@
       </select>
     </div>
     <div class="hdr-r">
-      <button id="btnSaveMel" class="mini" style="border-color:rgba(56,189,248,0.65);color:#bae6fd">💾 Save Melody</button>
+      <button id="btnMelUndo" class="mini" title="Undo (Cmd+Z)">↩</button>
+      <button id="btnMelRedo" class="mini" title="Redo (Cmd+Y)">↪</button>
+      <button id="btnSaveMel" class="mini" style="border-color:rgba(56,189,248,0.65);color:#bae6fd">💾 Save .cell</button>
+      <button id="btnSaveMelFile" class="mini" style="border-color:rgba(234,179,8,0.7);color:#fef08a" title="Save melody + exact instrument setup as .harmony-melody.json file">⬇ Save File</button>
+      <button id="btnLoadMelFile" class="mini" title="Load melody from .harmony-melody.json file">📂 Open File</button>
       <button id="btnSendComposer" class="send-btn" title="Add/Update this melody + exact instrument/effects setup in Composer">➕ Add to Composer →</button>
       <a class="nav-btn" href="orchestra.html" style="color:#fef08a;border-color:rgba(234,179,8,0.6)">🎻 Orchestra</a>
       <a class="nav-btn" href="studio.html" style="color:#bae6fd;border-color:rgba(56,189,248,0.5)">🎛 Synth</a>
@@ -161,15 +172,30 @@
           <span class="badge" id="selBadge" style="color:var(--cyan)">0 sel</span>
         </div>
         <div class="pr-group">
+          <button id="btnDupNotes" class="mini" style="border-color:rgba(52,211,153,0.7);color:#a7f3d0" title="Duplicate selected/all notes right after end (Cmd+D)">⧉ Dup (⌘D)</button>
+          <button id="btnLoopMel" class="mini" style="border-color:rgba(56,189,248,0.7);color:#bae6fd" title="Loop melody ×2 cleanly (extends bars if needed)">🔁 Loop ×2</button>
           <button id="btnHumanize" class="mini" title="Subtle organic timing offset (+-15ms) + velocity variation (+-14)">✨ Humanize</button>
           <button id="btnCresc" class="mini">📈 Cresc</button>
           <button id="btnDecresc" class="mini">📉 Decr</button>
           <button id="btnLegato" class="mini">〰 Legato</button>
           <button id="btnDelSel" class="mini" title="Delete selected notes (Delete / Backspace)">🗑 Del Sel</button>
           <button id="btnClear" class="mini">Clear All</button>
+          <button id="btnPrZoomOut" class="mini" title="Zoom Time Out">🔍−</button>
+          <button id="btnPrZoomIn" class="mini" title="Zoom Time In">🔍+</button>
+          <button id="btnPrFit" class="mini" title="Fit all notes in view">🎯 Fit</button>
         </div>
       </div>
-      <div class="pr-wrap"><canvas id="prCanvas"></canvas></div>
+      <div class="pr-stage">
+        <div class="pr-wrap"><canvas id="prCanvas"></canvas></div>
+        <div class="pr-vscroll-col" title="Scroll Piano Roll Pitch Vertically (or use Trackpad/Wheel ↕)">
+          <input type="range" id="prScrollY" min="12" max="78" step="1" value="36" />
+        </div>
+      </div>
+      <div class="pr-hscroll-bar">
+        <span id="prViewInfo">Scroll ↕ Pitch · Shift+Wheel ↔ Time · ⌘+Wheel Zoom</span>
+        <input type="range" id="prScrollX" min="0" max="0" step="0.25" value="0" />
+        <span id="prZoomBadge">100%</span>
+      </div>
       <div class="vel-wrap"><canvas id="velCanvas"></canvas></div>
     </div>
 
@@ -226,13 +252,13 @@
   </div>
 </div>
 
-<script src="aether-suite-core.js?v=87"></script>
-<script src="aether-history.js?v=87"></script>
-<script src="aether-dnb-dsp.js?v=87"></script>
-<script src="aether-ai-mixer.js?v=87"></script>
-<script src="aether-voice-dock.js?v=87"></script>
-<script src="aether-pro-ux.js?v=87"></script>
-<script src="aether-global-boot.js?v=87"></script>
+<script src="aether-suite-core.js?v=88"></script>
+<script src="aether-history.js?v=88"></script>
+<script src="aether-dnb-dsp.js?v=88"></script>
+<script src="aether-ai-mixer.js?v=88"></script>
+<script src="aether-voice-dock.js?v=88"></script>
+<script src="aether-pro-ux.js?v=88"></script>
+<script src="aether-global-boot.js?v=88"></script>
 <script>
 (() => {
   const S = window.AetherSuite;
@@ -271,6 +297,9 @@
     octave: savedUi.octave,
     prLowMidi: 36,
     prHighMidi: 84,
+    prPitchSpan: 36,
+    viewStartBeat: 0,
+    viewBeats: 16,
     autoChord: !!savedUi.autoChord,
     activeChordSlot: savedUi.activeChordSlot || 0,
     dynVoicing: savedUi.dynVoicing || '9th',
@@ -572,7 +601,118 @@
     }
     if (mels.length && !state.notes.length) loadMelodyIntoEditor(mels[0]);
   }
-  bootFromUrl();
+
+  // ==================== COMPLETE MELODY UNDO/REDO + EXACT BACK-BUTTON RESTORE ====================
+  let _suppressMelUndo = false;
+  let _melNoteClipboard = null;
+  function getMelodyFullSnapshot() {
+    return {
+      curMelId: state.curMelId,
+      name: document.getElementById('inpMelName')?.value || state.name,
+      bpm: state.bpm, bars: state.bars, rootKey: state.rootKey, scale: state.scale,
+      snap: state.snap, startBeat: state.startBeat,
+      prLowMidi: state.prLowMidi, prHighMidi: state.prHighMidi, prPitchSpan: state.prPitchSpan,
+      viewStartBeat: state.viewStartBeat, viewBeats: state.viewBeats,
+      activeInstUid: state.activeInst?._uid || '',
+      notes: state.notes.map((n) => ({
+        b: n.b, d: n.d, n: n.n, vel: n.vel, _tr: n._tr,
+        instId: n.instId, instCol: n.instCol, instName: n.instName,
+      })),
+    };
+  }
+  function applyMelodyFullSnapshot(snap) {
+    if (!snap || !Array.isArray(snap.notes)) return;
+    _suppressMelUndo = true;
+    try {
+      state.curMelId = snap.curMelId || state.curMelId;
+      state.name = snap.name || state.name;
+      if (document.getElementById('inpMelName')) document.getElementById('inpMelName').value = state.name;
+      state.bpm = snap.bpm || state.bpm;
+      state.bars = snap.bars || state.bars;
+      state.rootKey = snap.rootKey ?? state.rootKey;
+      state.scale = snap.scale || state.scale;
+      state.snap = snap.snap || state.snap;
+      if (typeof snap.startBeat === 'number') { state.startBeat = snap.startBeat; if (!state.playing) state.curBeat = snap.startBeat; }
+      if (typeof snap.prLowMidi === 'number') state.prLowMidi = snap.prLowMidi;
+      if (typeof snap.prHighMidi === 'number') state.prHighMidi = snap.prHighMidi;
+      if (typeof snap.prPitchSpan === 'number') state.prPitchSpan = snap.prPitchSpan;
+      if (typeof snap.viewStartBeat === 'number') state.viewStartBeat = snap.viewStartBeat;
+      if (typeof snap.viewBeats === 'number') state.viewBeats = snap.viewBeats;
+      state.notes = snap.notes.map((n) => ({ ...n }));
+      state.selectedSet.clear();
+      document.getElementById('inpBpm').value = state.bpm;
+      document.getElementById('selBars').value = String(state.bars);
+      document.getElementById('selRootKey').value = String(state.rootKey);
+      document.getElementById('selScale').value = state.scale;
+      document.getElementById('selGrid').value = String(state.snap);
+      syncPrScrollbars();
+      updateSelBadge();
+      renderCvbnmBar();
+    } finally { _suppressMelUndo = false; }
+  }
+  function pushMelUndo(label, debounceMs = 0) {
+    if (_suppressMelUndo || !window.AetherHistory?.record) return;
+    window.AetherHistory.record(label || 'Edit Melody', getMelodyFullSnapshot(), { debounceMs });
+  }
+  function initMelodyHistory() {
+    if (!window.AetherHistory?.initView) return;
+    window.AetherHistory.initView({
+      viewId: 'melody',
+      getState: getMelodyFullSnapshot,
+      applyState: (snap) => {
+        applyMelodyFullSnapshot(snap);
+        document.getElementById('setupBadge').textContent = '↩ UNDO / REDO APPLIED';
+      },
+      onStatus: (msg) => { document.getElementById('setupBadge').textContent = msg; },
+      serverSync: false,
+    });
+    window.AetherHistory.installExactBackRestore?.({
+      viewId: 'melody',
+      getSnapshot: getMelodyFullSnapshot,
+      applySnapshot: (snap) => {
+        applyMelodyFullSnapshot(snap);
+        document.getElementById('setupBadge').textContent = '↩ EXACT STATE RESTORED';
+      },
+    });
+  }
+
+  bootFromUrl().then(() => {
+    if (window.AetherHistory?.isBackForwardNav?.()) {
+      const rec = window.AetherHistory.loadExactNavSnapshot('melody');
+      if (rec && rec.snapshot) applyMelodyFullSnapshot(rec.snapshot);
+    }
+    syncPrScrollbars();
+    initMelodyHistory();
+  });
+
+  document.getElementById('btnMelUndo').addEventListener('click', () => window.AetherHistory?.undo?.());
+  document.getElementById('btnMelRedo').addEventListener('click', () => window.AetherHistory?.redo?.());
+  document.getElementById('btnSaveMelFile').addEventListener('click', () => {
+    const name = document.getElementById('inpMelName').value.trim() || state.name || 'harmony-melody';
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    S.FileIO.downloadJson(`${slug}.harmony-melody.json`, {
+      schema: 'harmony/melody@1',
+      id: state.curMelId, name, bpm: state.bpm, bars: state.bars, rootKey: state.rootKey, scale: state.scale,
+      notes: state.notes.map(({ b, d, n, vel, instId, instCol, instName }) => ({ b, d, n, vel, instId, instCol, instName })),
+      setup: getCurrentSetup(),
+    });
+    document.getElementById('setupBadge').textContent = `⬇ SAVED ${slug}.harmony-melody.json`;
+  });
+  document.getElementById('btnLoadMelFile').addEventListener('click', async () => {
+    const picked = await S.FileIO.pickJsonFile();
+    if (!picked || !picked.data) return;
+    const d = picked.data;
+    if (Array.isArray(d.notes)) {
+      loadMelodyIntoEditor({
+        id: d.id || picked.filename.replace(/\.json$/i, ''),
+        name: d.name || picked.filename.replace(/\.json$/i, ''),
+        bpm: d.bpm || state.bpm, bars: d.bars || 4, rootKey: d.rootKey ?? state.rootKey, scale: d.scale || state.scale,
+        notes: d.notes, setup: d.setup || null,
+      });
+      pushMelUndo(`Load Melody File: ${d.name || picked.filename}`);
+      document.getElementById('setupBadge').textContent = `📂 LOADED ${picked.filename}`;
+    }
+  });
 
   async function saveCurrentMelody() {
     state.name = document.getElementById('inpMelName').value.trim() || 'Untitled Melody';
@@ -737,42 +877,84 @@
   document.getElementById('selScale').addEventListener('change', (e) => { state.scale = e.target.value; renderCvbnmBar(); });
   document.getElementById('selGrid').addEventListener('change', (e) => { state.snap = +e.target.value; persistUi(); });
 
-  // Note Operations (operate on selected notes, or ALL notes if none selected!)
+  // Note Operations (ALL immediately undoable with Cmd+Z!)
   const getTargetNotes = () => state.selectedSet.size > 0 ? Array.from(state.selectedSet) : state.notes;
   document.getElementById('btnQuantize').addEventListener('click', () => {
     getTargetNotes().forEach((n) => {
       n.b = Math.max(0, Math.round(n.b / state.snap) * state.snap);
       n.d = Math.max(state.snap, Math.round(n.d / state.snap) * state.snap);
     });
+    pushMelUndo('Quantize Notes');
+    document.getElementById('setupBadge').textContent = '📐 QUANTIZED (⌘Z TO UNDO)';
   });
   document.getElementById('btnHumanize').addEventListener('click', () => {
-    // Humanize BOTH timing (+-15..25ms subtle organic offset!) AND velocity (+-14)!
     getTargetNotes().forEach((n) => {
       n.b = Math.max(0, Math.round((n.b + (Math.random() - 0.5) * 0.065) * 1000) / 1000);
       n.vel = Math.max(18, Math.min(127, Math.round(n.vel + (Math.random() - 0.5) * 28)));
     });
+    pushMelUndo('Humanize Notes');
+    document.getElementById('setupBadge').textContent = '✨ HUMANIZED (⌘Z TO UNDO)';
   });
   document.getElementById('btnCresc').addEventListener('click', () => {
     const s = [...getTargetNotes()].sort((a, b) => a.b - b.b);
     s.forEach((n, i) => { n.vel = Math.round(42 + (i / Math.max(1, s.length - 1)) * 78); });
+    pushMelUndo('Crescendo Velocity');
   });
   document.getElementById('btnDecresc').addEventListener('click', () => {
     const s = [...getTargetNotes()].sort((a, b) => a.b - b.b);
     s.forEach((n, i) => { n.vel = Math.round(118 - (i / Math.max(1, s.length - 1)) * 74); });
+    pushMelUndo('Decrescendo Velocity');
   });
   document.getElementById('btnLegato').addEventListener('click', () => {
     const s = [...getTargetNotes()].sort((a, b) => a.b - b.b);
     for (let i = 0; i < s.length - 1; i++) { const g = s[i + 1].b - s[i].b; if (g > 0.04) s[i].d = g + 0.03; }
+    pushMelUndo('Legato Notes');
   });
+  function duplicateMelodyNotes() {
+    const src = getTargetNotes();
+    if (!src.length) return;
+    const minB = src.reduce((m, n) => Math.min(m, n.b), Infinity);
+    const maxB = src.reduce((m, n) => Math.max(m, n.b + n.d), 0);
+    const span = Math.max(state.snap, Math.ceil((maxB - minB) / state.snap) * state.snap);
+    const copies = src.map((n) => ({ ...n, b: Math.round((n.b + span) * 1000) / 1000 }));
+    state.notes.push(...copies);
+    const maxEnd = Math.max(...state.notes.map((n) => n.b + n.d));
+    if (Math.ceil(maxEnd / 4) > state.bars) {
+      state.bars = Math.min(32, Math.ceil(maxEnd / 4));
+      document.getElementById('selBars').value = String(state.bars);
+      syncPrScrollbars();
+    }
+    state.selectedSet.clear(); copies.forEach((c) => state.selectedSet.add(c)); updateSelBadge();
+    pushMelUndo('Duplicate Notes');
+    document.getElementById('setupBadge').textContent = `⧉ DUPLICATED ${copies.length} NOTES`;
+  }
+  function loopMelodyTimes2() {
+    if (!state.notes.length) return;
+    const oldBeats = state.bars * 4;
+    const copies = state.notes.map((n) => ({ ...n, b: Math.round((n.b + oldBeats) * 1000) / 1000 }));
+    state.notes.push(...copies);
+    state.bars = Math.min(32, state.bars * 2);
+    const sel = document.getElementById('selBars');
+    if (!sel.querySelector(`option[value="${state.bars}"]`)) {
+      const o = document.createElement('option'); o.value = String(state.bars); o.textContent = `${state.bars} Bars`; sel.appendChild(o);
+    }
+    sel.value = String(state.bars);
+    syncPrScrollbars();
+    pushMelUndo('Loop Melody ×2');
+    document.getElementById('setupBadge').textContent = `🔁 LOOPED TO ${state.bars} BARS (⌘Z TO UNDO)`;
+  }
+  document.getElementById('btnDupNotes').addEventListener('click', duplicateMelodyNotes);
+  document.getElementById('btnLoopMel').addEventListener('click', loopMelodyTimes2);
   function deleteSelectedNotes() {
     if (!state.selectedSet.size) return;
     state.notes = state.notes.filter((n) => !state.selectedSet.has(n));
     state.selectedSet.clear(); updateSelBadge();
+    pushMelUndo('Delete Notes');
   }
   document.getElementById('btnDelSel').addEventListener('click', deleteSelectedNotes);
-  document.getElementById('btnClear').addEventListener('click', () => { state.notes = []; state.selectedSet.clear(); updateSelBadge(); });
+  document.getElementById('btnClear').addEventListener('click', () => { state.notes = []; state.selectedSet.clear(); updateSelBadge(); pushMelUndo('Clear All Notes'); });
 
-  // ---------------- PIANO ROLL WITH DRAGGABLE START LINE RULER + MARQUEE MULTI-SELECT + GROUP MOVE! ----------------
+  // ---------------- SCROLLABLE & ZOOMABLE 2D PIANO ROLL + MARQUEE MULTI-SELECT + GROUP MOVE! ----------------
   const prC = document.getElementById('prCanvas'), pctx = prC.getContext('2d');
   const velC = document.getElementById('velCanvas'), vctx = velC.getContext('2d');
   const KEY_W = 48, RULER_H = 22;
@@ -783,16 +965,61 @@
   }
   window.addEventListener('resize', resize); resize();
 
+  function syncPrScrollbars() {
+    const totalBeats = Math.max(4, state.bars * 4);
+    state.viewBeats = Math.max(4, Math.min(totalBeats, state.viewBeats || totalBeats));
+    const maxStart = Math.max(0, totalBeats - state.viewBeats);
+    state.viewStartBeat = Math.max(0, Math.min(maxStart, state.viewStartBeat || 0));
+    state.prPitchSpan = Math.max(16, Math.min(60, state.prPitchSpan || 36));
+    state.prLowMidi = Math.max(12, Math.min(96 - state.prPitchSpan, state.prLowMidi));
+    state.prHighMidi = Math.min(108, state.prLowMidi + state.prPitchSpan);
+    const sx = document.getElementById('prScrollX');
+    if (sx) { sx.max = String(maxStart); sx.value = String(state.viewStartBeat); }
+    const sy = document.getElementById('prScrollY');
+    if (sy) { sy.min = '12'; sy.max = String(Math.max(12, 96 - state.prPitchSpan)); sy.value = String(state.prLowMidi); }
+    const zb = document.getElementById('prZoomBadge');
+    if (zb) zb.textContent = `${Math.round((totalBeats / state.viewBeats) * 100)}% · ${S.midiToName(state.prLowMidi)}–${S.midiToName(state.prHighMidi)}`;
+  }
+  document.getElementById('prScrollX')?.addEventListener('input', (e) => { state.viewStartBeat = +e.target.value; });
+  document.getElementById('prScrollY')?.addEventListener('input', (e) => { state.prLowMidi = +e.target.value; state.prHighMidi = state.prLowMidi + state.prPitchSpan; syncPrScrollbars(); });
+  document.getElementById('btnPrZoomIn')?.addEventListener('click', () => { state.viewBeats = Math.max(4, state.viewBeats * 0.72); syncPrScrollbars(); });
+  document.getElementById('btnPrZoomOut')?.addEventListener('click', () => { state.viewBeats = Math.min(state.bars * 4, state.viewBeats * 1.38); syncPrScrollbars(); });
+  document.getElementById('btnPrFit')?.addEventListener('click', () => {
+    state.viewStartBeat = 0; state.viewBeats = state.bars * 4;
+    if (state.notes.length) {
+      const lo = Math.min(...state.notes.map((n) => n.n)), hi = Math.max(...state.notes.map((n) => n.n));
+      state.prPitchSpan = Math.max(24, Math.min(54, hi - lo + 12));
+      state.prLowMidi = Math.max(12, Math.floor((lo + hi) / 2 - state.prPitchSpan / 2));
+    } else { state.prLowMidi = 36; state.prPitchSpan = 36; }
+    syncPrScrollbars();
+  });
+  document.getElementById('selBars').addEventListener('change', () => { state.viewBeats = state.bars * 4; state.viewStartBeat = 0; syncPrScrollbars(); pushMelUndo('Change Bars'); });
+
+  // Trackpad 2-Finger Scroll ↕ (Pitch) & ↔ / Shift+Wheel (Timeline) & Cmd+Wheel (Zoom)!
+  prC.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    if (ev.metaKey || ev.ctrlKey) {
+      state.viewBeats = Math.max(4, Math.min(state.bars * 4, state.viewBeats * (ev.deltaY < 0 ? 0.85 : 1.18)));
+    } else if (ev.altKey) {
+      state.prPitchSpan = Math.max(16, Math.min(60, state.prPitchSpan + (ev.deltaY > 0 ? 3 : -3)));
+    } else if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) {
+      const dx = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
+      state.viewStartBeat += (dx / 120) * (state.viewBeats * 0.25);
+    } else {
+      state.prLowMidi += ev.deltaY > 0 ? -2 : 2;
+    }
+    syncPrScrollbars();
+  }, { passive: false });
+
   function prCoords(ev) {
     const r = prC.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
-    const totalBeats = state.bars * 4;
-    const beat = ((x - KEY_W) / Math.max(1, r.width - KEY_W)) * totalBeats;
+    const beat = state.viewStartBeat + ((x - KEY_W) / Math.max(1, r.width - KEY_W)) * state.viewBeats;
     const gridH = Math.max(1, r.height - RULER_H);
     const midi = state.prHighMidi - Math.floor(((y - RULER_H) / gridH) * (state.prHighMidi - state.prLowMidi + 1));
     return { x, y, beat, midi, r };
   }
 
-  let dragMode = null, dragNote = null, dragStartBeat = 0, dragStartMidi = 0, dragSnapshots = [], marquee = null;
+  let dragMode = null, dragNote = null, dragStartBeat = 0, dragStartMidi = 0, dragSnapshots = [], marquee = null, panOrigin = null;
   prC.addEventListener('contextmenu', (e) => e.preventDefault());
   prC.addEventListener('dblclick', (ev) => {
     const c = prCoords(ev);
@@ -800,6 +1027,11 @@
   });
   prC.addEventListener('pointerdown', async (ev) => {
     const c = prCoords(ev);
+    if (ev.button === 1) {
+      dragMode = 'pan';
+      panOrigin = { x: ev.clientX, y: ev.clientY, vsb: state.viewStartBeat, low: state.prLowMidi };
+      return;
+    }
     // 1. Top Ruler -> Drag Ableton Start Line!
     if (c.y <= RULER_H && c.x >= KEY_W) {
       dragMode = 'ruler';
@@ -813,7 +1045,7 @@
     }
     const hit = state.notes.find((n) => n.n === c.midi && c.beat >= n.b - 0.08 && c.beat <= n.b + n.d + 0.08);
     if (ev.button === 2 || ev.altKey) {
-      if (hit) { state.notes = state.notes.filter((x) => x !== hit); state.selectedSet.delete(hit); updateSelBadge(); }
+      if (hit) { state.notes = state.notes.filter((x) => x !== hit); state.selectedSet.delete(hit); updateSelBadge(); pushMelUndo('Delete Note'); }
       return;
     }
     if (hit) {
@@ -830,17 +1062,15 @@
         dragSnapshots = Array.from(state.selectedSet).map((n) => ({ ref: n, b: n.b, n: n.n }));
       }
     } else if (ev.shiftKey || state.boxMode) {
-      // Box / Marquee Multi-Note Selection!
       if (!ev.shiftKey) state.selectedSet.clear();
       dragMode = 'marquee';
       marquee = { x0: c.x, y0: c.y, x1: c.x, y1: c.y, b0: c.beat, m0: c.midi, b1: c.beat, m1: c.midi };
       updateSelBadge();
     } else {
-      // Draw new note tagged with currently selected instrument!
-      const b = state.autoQuantize ? Math.max(0, Math.floor(c.beat / state.snap) * state.snap) : Math.max(0, Math.floor(c.beat / state.snap) * state.snap);
+      const b = Math.max(0, Math.floor(c.beat / state.snap) * state.snap);
       const iid = registerInstInMap(state.activeInst);
       const nn = {
-        b, d: Math.max(0.25, state.snap), n: Math.max(24, Math.min(96, c.midi)), vel: state.drawVel,
+        b, d: Math.max(0.25, state.snap), n: Math.max(12, Math.min(108, c.midi)), vel: state.drawVel,
         _tr: state.compTrackUid, instId: iid, instCol: state.activeInst.col, instName: state.activeInst.name,
       };
       state.notes.push(nn); state.selectedSet.clear(); state.selectedSet.add(nn); updateSelBadge();
@@ -851,6 +1081,13 @@
 
   prC.addEventListener('pointermove', (ev) => {
     if (!dragMode || !ev.buttons) return;
+    if (dragMode === 'pan' && panOrigin) {
+      const r = prC.getBoundingClientRect();
+      state.viewStartBeat = panOrigin.vsb - ((ev.clientX - panOrigin.x) / Math.max(1, r.width - KEY_W)) * state.viewBeats;
+      state.prLowMidi = Math.round(panOrigin.low + ((ev.clientY - panOrigin.y) / Math.max(1, r.height - RULER_H)) * state.prPitchSpan);
+      syncPrScrollbars();
+      return;
+    }
     const c = prCoords(ev);
     if (dragMode === 'ruler') {
       state.startBeat = Math.max(0, Math.min(state.bars * 4 - 0.5, Math.round(c.beat / state.snap) * state.snap));
@@ -861,7 +1098,7 @@
       const dm = c.midi - dragStartMidi;
       for (const sn of dragSnapshots) {
         sn.ref.b = Math.max(0, Math.min(state.bars * 4 - 0.12, Math.round((sn.b + db) * 1000) / 1000));
-        sn.ref.n = Math.max(24, Math.min(96, sn.n + dm));
+        sn.ref.n = Math.max(12, Math.min(108, sn.n + dm));
       }
     } else if (dragMode === 'resize' && dragNote) {
       dragNote.d = Math.max(0.12, Math.round((c.beat - dragNote.b) / state.snap) * state.snap);
@@ -876,19 +1113,25 @@
       updateSelBadge();
     }
   });
-  window.addEventListener('pointerup', () => { dragMode = null; dragNote = null; marquee = null; });
+  window.addEventListener('pointerup', () => {
+    if (dragMode === 'move_group') pushMelUndo('Move Notes');
+    else if (dragMode === 'resize') pushMelUndo('Edit Note');
+    dragMode = null; dragNote = null; marquee = null; panOrigin = null;
+  });
 
+  let velDirty = false;
   const editVel = (ev) => {
     const r = velC.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
     if (x < KEY_W) return;
-    const beat = ((x - KEY_W) / Math.max(1, r.width - KEY_W)) * (state.bars * 4);
+    const beat = state.viewStartBeat + ((x - KEY_W) / Math.max(1, r.width - KEY_W)) * state.viewBeats;
     const vel127 = Math.max(1, Math.min(127, Math.round((1 - y / r.height) * 127)));
     let best = null, bd = 0.45;
     for (const n of state.notes) { const d = Math.abs(n.b - beat); if (d < bd) { bd = d; best = n; } }
-    if (best) { best.vel = vel127; document.getElementById('velHoverBadge').textContent = `${S.midiToName(best.n)} · v${best.vel}`; }
+    if (best) { best.vel = vel127; velDirty = true; document.getElementById('velHoverBadge').textContent = `${S.midiToName(best.n)} · v${best.vel}`; }
   };
   velC.addEventListener('pointerdown', editVel);
   velC.addEventListener('pointermove', (e) => { if (e.buttons) editVel(e); });
+  window.addEventListener('pointerup', () => { if (velDirty) { velDirty = false; pushMelUndo('Edit Note Velocity'); } });
 
   // ---------------- ABLETON LIVE KEYBOARD + DYNAMIC AUTO-CHORD + 1-7 + C V B N M ----------------
   const liveVoices = new Map(), liveChordVoices = new Map(), liveAutoVoices = new Map(), liveDynVoices = new Map();
@@ -1019,18 +1262,39 @@
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { hardStopAll(); return; }
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); state.notes.forEach((n) => state.selectedSet.add(n)); updateSelBadge(); return; }
+    const mod = e.metaKey || e.ctrlKey;
+    const k = e.key.toLowerCase();
+    if (mod && k === 'a') { e.preventDefault(); state.notes.forEach((n) => state.selectedSet.add(n)); updateSelBadge(); return; }
+    if (mod && k === 'd') { e.preventDefault(); duplicateMelodyNotes(); return; }
+    if (mod && k === 'c') {
+      const src = getTargetNotes();
+      if (src.length) { e.preventDefault(); _melNoteClipboard = src.map((n) => ({ ...n })); document.getElementById('setupBadge').textContent = `📋 COPIED ${src.length} NOTES`; }
+      return;
+    }
+    if (mod && k === 'v') {
+      if (_melNoteClipboard && _melNoteClipboard.length) {
+        e.preventDefault();
+        const minB = _melNoteClipboard.reduce((m, n) => Math.min(m, n.b), Infinity);
+        const pasted = _melNoteClipboard.map((n) => ({ ...n, b: Math.max(0, Math.round((n.b - minB + state.startBeat) * 1000) / 1000) }));
+        state.notes.push(...pasted);
+        state.selectedSet.clear(); pasted.forEach((p) => state.selectedSet.add(p)); updateSelBadge();
+        pushMelUndo('Paste Notes');
+        document.getElementById('setupBadge').textContent = `📋 PASTED ${pasted.length} NOTES`;
+      }
+      return;
+    }
+    if (mod) return; // Never let Cmd+Z / Cmd+Y / Cmd+K fall through to piano octave hotkeys!
     if (e.key === 'Delete' || e.key === 'Backspace') { if (state.selectedSet.size) { e.preventDefault(); deleteSelectedNotes(); } return; }
     if (state.selectedSet.size > 0 && ['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) {
       e.preventDefault();
       const dm = e.key === 'ArrowUp' ? (e.shiftKey ? 12 : 1) : e.key === 'ArrowDown' ? (e.shiftKey ? -12 : -1) : 0;
       const db = e.key === 'ArrowRight' ? state.snap : e.key === 'ArrowLeft' ? -state.snap : 0;
-      state.selectedSet.forEach((n) => { n.n = Math.max(24, Math.min(96, n.n + dm)); n.b = Math.max(0, Math.min(state.bars * 4 - 0.12, n.b + db)); });
+      state.selectedSet.forEach((n) => { n.n = Math.max(12, Math.min(108, n.n + dm)); n.b = Math.max(0, Math.min(state.bars * 4 - 0.12, n.b + db)); });
+      pushMelUndo('Nudge Notes', 220);
       return;
     }
     if (e.repeat) return;
     if (e.code === 'Space') { e.preventDefault(); if (state.playing) stopPlayOnly(); else startPlayFromStartLine(); return; }
-    const k = e.key.toLowerCase();
     if (k === 'z') { octDn(); return; }
     if (k === 'x') { octUp(); return; }
     if (k === '[') { setDrawVel(state.drawVel - 12); return; }
@@ -1049,10 +1313,12 @@
   function draw() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const totalBeats = state.bars * 4, kw = KEY_W * dpr, rhTop = RULER_H * dpr;
+    const vsb = state.viewStartBeat || 0, vb = Math.max(4, state.viewBeats || totalBeats);
+    const b2x = (b, w) => kw + ((b - vsb) / vb) * (w - kw);
     const scSet = new Set((S.SCALES[state.scale] || S.SCALES.minor).iv.map((v) => (state.rootKey + v) % 12));
     const trColMap = new Map((state.compProject?.tracks || []).map((t) => [t.uid, t.col]));
 
-    // 1. Piano Roll + Draggable Ableton Start Ruler
+    // 1. Piano Roll + Draggable Ableton Start Ruler (2D Scrollable & Zoomable!)
     const pw = prC.width, ph = prC.height, gridH = Math.max(10, ph - rhTop);
     const span = state.prHighMidi - state.prLowMidi + 1, rh = gridH / span;
     pctx.fillStyle = '#060911'; pctx.fillRect(0, 0, pw, ph);
@@ -1062,7 +1328,8 @@
     pctx.fillStyle = '#94a3b8'; pctx.font = `bold ${Math.round(8.5 * dpr)}px ui-monospace,monospace`;
     pctx.fillText('START', 4 * dpr, rhTop * 0.68);
     for (let bar = 0; bar < state.bars; bar++) {
-      const bx = kw + ((bar * 4) / totalBeats) * (pw - kw);
+      const bx = b2x(bar * 4, pw);
+      if (bx < kw - 40 || bx > pw + 20) continue;
       pctx.strokeStyle = 'rgba(251,191,36,0.4)'; pctx.beginPath(); pctx.moveTo(bx, 0); pctx.lineTo(bx, rhTop); pctx.stroke();
       pctx.fillStyle = '#cbd5e1'; pctx.fillText(`BAR ${bar + 1}`, bx + 4 * dpr, rhTop * 0.68);
     }
@@ -1082,17 +1349,21 @@
         pctx.fillText(S.midiToName(m), 3 * dpr, y + rh * 0.8);
       }
     }
-    for (let b = 0; b <= totalBeats; b += state.snap) {
-      const x = kw + (b / totalBeats) * (pw - kw);
-      pctx.strokeStyle = b % 4 === 0 ? 'rgba(251,191,36,0.34)' : b % 1 === 0 ? 'rgba(148,163,184,0.14)' : 'rgba(148,163,184,0.05)';
-      pctx.lineWidth = b % 4 === 0 ? 1.5 : 1;
+    const bStart = Math.max(0, Math.floor(vsb / state.snap) * state.snap);
+    const bEnd = Math.min(totalBeats, vsb + vb + state.snap);
+    for (let b = bStart; b <= bEnd; b += state.snap) {
+      const x = b2x(b, pw);
+      if (x < kw) continue;
+      pctx.strokeStyle = Math.abs(b % 4) < 0.001 ? 'rgba(251,191,36,0.34)' : Math.abs(b % 1) < 0.001 ? 'rgba(148,163,184,0.14)' : 'rgba(148,163,184,0.05)';
+      pctx.lineWidth = Math.abs(b % 4) < 0.001 ? 1.5 : 1;
       pctx.beginPath(); pctx.moveTo(x, rhTop); pctx.lineTo(x, ph); pctx.stroke();
     }
 
     // Notes
     for (const n of state.notes) {
       if (n.n < state.prLowMidi || n.n > state.prHighMidi) continue;
-      const x = kw + (n.b / totalBeats) * (pw - kw), nw = Math.max(6, (n.d / totalBeats) * (pw - kw));
+      if (n.b + n.d < vsb || n.b > vsb + vb) continue;
+      const x = b2x(n.b, pw), nw = Math.max(6, (n.d / vb) * (pw - kw));
       const y = rhTop + (state.prHighMidi - n.n) * rh, vn = n.vel / 127;
       const isSel = state.selectedSet.has(n);
       const col = (state.compAllMode && n._tr && trColMap.get(n._tr)) || n.instCol || state.activeInst.col || '#38bdf8';
@@ -1109,16 +1380,20 @@
     }
 
     // Orange Draggable Ableton Start Line!
-    const sx = kw + (state.startBeat / totalBeats) * (pw - kw);
-    pctx.strokeStyle = '#f59e0b'; pctx.lineWidth = 2; pctx.setLineDash([4 * dpr, 3 * dpr]);
-    pctx.beginPath(); pctx.moveTo(sx, 0); pctx.lineTo(sx, ph); pctx.stroke();
-    pctx.setLineDash([]);
-    pctx.fillStyle = '#f59e0b';
-    pctx.beginPath(); pctx.moveTo(sx, 0); pctx.lineTo(sx + 10 * dpr, rhTop * 0.5); pctx.lineTo(sx, rhTop); pctx.closePath(); pctx.fill();
+    const sx = b2x(state.startBeat, pw);
+    if (sx >= kw) {
+      pctx.strokeStyle = '#f59e0b'; pctx.lineWidth = 2; pctx.setLineDash([4 * dpr, 3 * dpr]);
+      pctx.beginPath(); pctx.moveTo(sx, 0); pctx.lineTo(sx, ph); pctx.stroke();
+      pctx.setLineDash([]);
+      pctx.fillStyle = '#f59e0b';
+      pctx.beginPath(); pctx.moveTo(sx, 0); pctx.lineTo(sx + 10 * dpr, rhTop * 0.5); pctx.lineTo(sx, rhTop); pctx.closePath(); pctx.fill();
+    }
 
     // Live Green Playhead
-    const px = kw + (state.curBeat / totalBeats) * (pw - kw);
-    pctx.strokeStyle = '#34d399'; pctx.lineWidth = 2; pctx.beginPath(); pctx.moveTo(px, 0); pctx.lineTo(px, ph); pctx.stroke();
+    const px = b2x(state.curBeat, pw);
+    if (px >= kw) {
+      pctx.strokeStyle = '#34d399'; pctx.lineWidth = 2; pctx.beginPath(); pctx.moveTo(px, 0); pctx.lineTo(px, ph); pctx.stroke();
+    }
 
     // Marquee selection box
     if (marquee) {
@@ -1128,7 +1403,7 @@
       pctx.strokeStyle = '#38bdf8'; pctx.lineWidth = 1.5; pctx.strokeRect(mx, my, mw, mh);
     }
 
-    // 2. 0-127 MIDI Velocity Lane
+    // 2. 0-127 MIDI Velocity Lane (synced with horizontal scroll/zoom!)
     const vw = velC.width, vh = velC.height;
     vctx.fillStyle = '#080c16'; vctx.fillRect(0, 0, vw, vh);
     [127, 96, 64, 32].forEach((lv) => {
@@ -1138,7 +1413,8 @@
       vctx.fillText(String(lv), 8 * dpr, ly + 3 * dpr);
     });
     for (const n of state.notes) {
-      const x = kw + (n.b / totalBeats) * (vw - kw), h = (n.vel / 127) * (vh - 14);
+      if (n.b < vsb || n.b > vsb + vb) continue;
+      const x = b2x(n.b, vw), h = (n.vel / 127) * (vh - 14);
       const isSel = state.selectedSet.has(n);
       vctx.fillStyle = isSel ? '#fef08a' : (n.vel > 105 ? '#fb7185' : n.vel > 75 ? '#34d399' : '#38bdf8');
       vctx.fillRect(x - 2 * dpr, vh - h - 4, 4 * dpr, h);

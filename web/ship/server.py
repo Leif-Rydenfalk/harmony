@@ -126,6 +126,9 @@ class AetherHandler(SimpleHTTPRequestHandler):
         p = getattr(self, "path", "")
         if p.startswith("/samples/") or p.endswith(".wasm"):
             self.send_header("Cache-Control", "public, max-age=3600")
+        elif p.endswith(".html") or p in ("", "/"):
+            # Allow browser Back/Forward bfcache while always revalidating fresh loads!
+            self.send_header("Cache-Control", "no-cache, must-revalidate")
         else:
             self.send_header("Cache-Control", "no-store, must-revalidate")
         self.send_header("Access-Control-Allow-Origin", "*")

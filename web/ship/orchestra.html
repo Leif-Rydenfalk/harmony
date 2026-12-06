@@ -54,8 +54,8 @@
     padding: 3px 6px; font-family: var(--mono); font-size: 10px;
   }
 
-  .main { display: grid; grid-template-columns: 345px 1fr 375px; gap: 9px; padding: 9px 10px; overflow: hidden; background: radial-gradient(circle at 50% 18%, #1a1428 0%, #07060a 78%); }
-  .col { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; padding-right: 2px; }
+  .main { display: grid; grid-template-columns: 345px 1fr 375px; gap: 9px; padding: 9px 10px; overflow: hidden; min-height: 0; background: radial-gradient(circle at 50% 18%, #1a1428 0%, #07060a 78%); }
+  .col { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; padding-right: 2px; }
   .col::-webkit-scrollbar { width: 5px; }
   .col::-webkit-scrollbar-thumb { background: #2c2440; border-radius: 3px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px; }
@@ -66,7 +66,9 @@
   .card h2 span { font-size: 8.8px; color: var(--muted); text-transform: none; }
 
   .add-bar { display: flex; gap: 4px; margin-bottom: 7px; }
-  .inst-list { display: flex; flex-direction: column; gap: 4px; }
+  .inst-list { display: flex; flex-direction: column; gap: 4px; max-height: 56vh; overflow-y: auto; overscroll-behavior: contain; padding-right: 3px; }
+  .inst-list::-webkit-scrollbar { width: 5px; }
+  .inst-list::-webkit-scrollbar-thumb { background: #372b52; border-radius: 3px; }
   .inst-row {
     display: grid; grid-template-columns: 7px 1fr 78px 54px auto auto auto; align-items: center; gap: 4px;
     padding: 5px 6px; border-radius: 5px; background: #0c0912; border: 1px solid var(--line); cursor: pointer;
@@ -171,6 +173,8 @@
       <button id="btnResetMelody" class="mini" title="Clear captured melody buffer to record a fresh riff">🗑 Reset Melody</button>
       <button id="btnCaptureComposer" class="mini" style="border-color:rgba(251,191,36,0.65);color:#fde68a" title="Send your just-played riff + exact instrument &amp; FX setup straight to Composer!">➕ Capture → Composer</button>
       <button id="btnSaveCell" class="mini" style="border-color:rgba(52,211,153,0.6);color:#a7f3d0" title="Save exact Orchestra + Synths + FX Rack + MIDI as .cell on ce-net profile">💾 Save .cell</button>
+      <button id="btnExportPresetFile" class="mini" style="border-color:rgba(56,189,248,0.55);color:#bae6fd" title="Save Orchestra &amp; FX Preset as a portable .harmony-preset.json file on disk">⬇ Save File</button>
+      <button id="btnImportPresetFile" class="mini" style="border-color:rgba(56,189,248,0.55);color:#bae6fd" title="Open a .harmony-preset.json or .cell file from disk">📂 Open File</button>
       <select id="selLoadCell" style="width:136px" title="Load .cell Instrument or Orchestra from leif@ce-net profile">
         <option value="">📂 ce-net .cell…</option>
       </select>
@@ -298,13 +302,13 @@
   </div>
 </div>
 
-<script src="aether-suite-core.js?v=87"></script>
-<script src="aether-history.js?v=87"></script>
-<script src="aether-dnb-dsp.js?v=87"></script>
-<script src="aether-ai-mixer.js?v=87"></script>
-<script src="aether-voice-dock.js?v=87"></script>
-<script src="aether-pro-ux.js?v=87"></script>
-<script src="aether-global-boot.js?v=87"></script>
+<script src="aether-suite-core.js?v=88"></script>
+<script src="aether-history.js?v=88"></script>
+<script src="aether-dnb-dsp.js?v=88"></script>
+<script src="aether-ai-mixer.js?v=88"></script>
+<script src="aether-voice-dock.js?v=88"></script>
+<script src="aether-pro-ux.js?v=88"></script>
+<script src="aether-global-boot.js?v=88"></script>
 <script>
 (() => {
   const S = window.AetherSuite;
@@ -898,6 +902,52 @@
     e.target.value = '';
   });
 
+  // Save / Load Orchestra & Instrument Presets as portable .harmony-preset.json files!
+  document.getElementById('btnExportPresetFile').addEventListener('click', () => {
+    const slug = `orchestra-${(SONGS[state.selSong]?.name || 'ensemble').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`;
+    const payload = {
+      schema: 'harmony.preset/v1',
+      kind: 'orchestra',
+      name: SONGS[state.selSong]?.name || 'Harmony Orchestra',
+      exported_at: new Date().toISOString(),
+      rootKey: state.rootKey,
+      scale: state.scale,
+      spatial: { ...engine.spatial },
+      fx_rack: engine.fxRack.map((x) => ({ ...x })),
+      cvbnm: state.cvbnm,
+      roster: roster.map((r) => ({ catId: r.catId, name: r.name, pan: r.pan, vol: r.vol, sx: r.sx, sy: r.sy, role: r.role, mute: r.mute, solo: r.solo })),
+      song_idx: state.selSong,
+    };
+    S.FileIO.downloadJson(`${slug}.harmony-preset.json`, payload);
+    document.getElementById('cellBadge').textContent = `⬇ Saved ${slug}.json`;
+  });
+
+  document.getElementById('btnImportPresetFile').addEventListener('click', async () => {
+    try {
+      const picked = await S.FileIO.pickJsonFile('.json,.cell');
+      if (!picked || !picked.data) return;
+      const c = picked.data;
+      await engine.ensureReady();
+      if (Array.isArray(c.roster) && c.roster.length) {
+        roster.length = 0;
+        c.roster.forEach((r) => roster.push(makeInstInstance(r.catId, r)));
+        state.selUid = roster[0].uid;
+      } else if (c.instrument) {
+        const ins = c.instrument;
+        const catId = ins.type === 'synth' ? (`synth_${ins.synthKind === 'moog_sub' ? 'moog' : ins.synthKind}`) : (S.INSTRUMENT_CATALOG.find((x) => x.key === ins.key)?.id || 'piano');
+        const created = makeInstInstance(catId, { name: `📂 ${c.name || picked.filename}`, pan: ins.pan, vol: ins.vol, role: 'chords' });
+        roster.push(created); state.selUid = created.uid;
+      }
+      if (c.spatial) { Object.assign(engine.spatial, c.spatial); engine.applySpatial(); if (engine.spatial.ir) { await engine.loadIr(engine.spatial.ir); document.getElementById('selIr').value = engine.spatial.ir; } }
+      if (Array.isArray(c.fx_rack)) { engine.fxRack = c.fx_rack.map((x) => ({ ...x })); engine.rebuildFxRack(); renderFxRack(); }
+      if (Array.isArray(c.cvbnm)) { state.cvbnm = c.cvbnm; S.saveCvbnmConfig(state.cvbnm); renderCvbnmBar(); }
+      renderInstList();
+      document.getElementById('cellBadge').textContent = `📂 Loaded ${(c.name || picked.filename).slice(0, 18)}`;
+    } catch (err) {
+      document.getElementById('cellBadge').textContent = '❌ Invalid JSON file';
+    }
+  });
+
   // ---------------- LIVE PLAYING (ABLETON KEYS + DYNAMIC AUTO-CHORD + 1-7 SCALE CHORD ROW + C V B N M!) ----------------
   const activeAutoChordMap = new Map(); // triggerMidi -> { notes, vs }
   const activeDynDegVoices = new Map(); // deg 0..6 -> { notes, vs }
@@ -1107,6 +1157,7 @@
   // EXACT ABLETON COMPUTER KEYBOARD LISTENER (Z/X octave, A-L / W-P notes, C V B N M scale chords, Esc Stop All!)
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { hardStopAllNotes(); return; }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.repeat || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
     const k = e.key.toLowerCase();
     if (k === 'z') { octDown(); return; }

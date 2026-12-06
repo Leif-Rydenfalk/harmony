@@ -41,26 +41,36 @@
   }
 
   function bootGlobalHistory() {
-    if (viewId === 'composer' || !window.AetherHistory?.initView) return;
+    if (viewId === 'composer' || viewId === 'melody' || !window.AetherHistory?.initView) return;
     let applying = false;
+    const applySnap = (snap) => {
+      applying = true;
+      try {
+        restoreDomControls(snap?.controls || snap);
+        if (snap && typeof snap.scrollY === 'number') window.scrollTo(0, snap.scrollY);
+      } finally { applying = false; }
+    };
+    const getSnap = () => ({ controls: captureDomControls(), scrollY: window.scrollY || 0 });
     window.AetherHistory.initView({
       viewId,
-      getState: () => captureDomControls(),
-      applyState: (snap) => {
-        applying = true;
-        try { restoreDomControls(snap); } finally { applying = false; }
-      },
+      getState: getSnap,
+      applyState: applySnap,
       serverSync: false,
     });
-    window.AetherHistory.checkCrashRecovery((recovered) => {
-      applying = true;
-      try { restoreDomControls(recovered); } finally { applying = false; }
-    });
+    if (window.AetherHistory.installExactBackRestore) {
+      const br = window.AetherHistory.installExactBackRestore({
+        viewId,
+        getSnapshot: getSnap,
+        applySnapshot: applySnap,
+      });
+      if (br.restored && br.snapshot) setTimeout(() => applySnap(br.snapshot), 80);
+    }
+    window.AetherHistory.checkCrashRecovery((recovered) => applySnap(recovered));
     const onControlMutate = (e) => {
       if (applying) return;
       const el = e.target;
       if (!el || !el.id || el.type === 'file') return;
-      window.AetherHistory.record(`Edit ${el.id}`, captureDomControls(), { debounceMs: 350 });
+      window.AetherHistory.record(`Edit ${el.id}`, getSnap(), { debounceMs: 350 });
     };
     document.addEventListener('change', onControlMutate, true);
     document.addEventListener('input', (e) => {

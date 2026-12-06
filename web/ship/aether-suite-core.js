@@ -2073,11 +2073,48 @@
     },
   };
 
+  // Universal portable file Save / Load helper (.harmony-melody.json, .harmony-preset.json, .harmony-project.json, .harmony-rack.json)
+  const FileIO = {
+    downloadJson(filename, obj) {
+      const safeName = String(filename || 'harmony-export.json').replace(/[^a-zA-Z0-9._-]+/g, '-');
+      const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = safeName.endsWith('.json') ? safeName : `${safeName}.json`;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
+    },
+    pickJsonFile(accept = '.json,.harmony-melody.json,.harmony-preset.json,.harmony-project.json') {
+      return new Promise((resolve) => {
+        const inp = document.createElement('input');
+        inp.type = 'file';
+        inp.accept = accept;
+        inp.style.display = 'none';
+        document.body.appendChild(inp);
+        inp.onchange = async () => {
+          const f = inp.files?.[0];
+          inp.remove();
+          if (!f) { resolve(null); return; }
+          try {
+            const text = await f.text();
+            resolve({ filename: f.name, data: JSON.parse(text) });
+          } catch (err) {
+            resolve({ error: err.message, filename: f.name });
+          }
+        };
+        inp.click();
+      });
+    },
+  };
+
   global.AetherSuite = {
     NOTE_NAMES, SCALES, ABLETON_NOTE_KEYS, CHORD_KEYS, INSTRUMENT_CATALOG, HALL_IRS, VOCAL_SAMPLES, FX_CATALOG, MIDI_FX_CATALOG,
     loadCvbnmConfig, saveCvbnmConfig, buildScaleChord, buildDynamicChordForMidi, applyMidiFxChain,
     evalAutomation, evalTrackAutomation, buildSciFiSymphonicReeseScore, computeSmartRangeShift,
-    scaleNote, midiToName, velTo127, velToNorm, UiState,
+    scaleNote, midiToName, velTo127, velToNorm, UiState, FileIO,
     AetherConcertEngine, AetherWasmSynthBridge, SafeWasmPluginHost, AetherMidiCapture, CellClient, DawClient,
   };
+  global.HarmonySuite = global.AetherSuite;
 })(window);

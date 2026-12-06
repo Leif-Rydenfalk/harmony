@@ -55,10 +55,10 @@
 
   .rack {
     display: grid; grid-template-columns: 1.02fr 1.0fr 1.22fr;
-    gap: 9px; padding: 8px 10px; overflow: hidden;
+    gap: 9px; padding: 8px 10px; overflow: hidden; min-height: 0;
     background: radial-gradient(circle at 50% 0%, #10182b 0%, #06080d 78%);
   }
-  .col { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; padding-right: 3px; }
+  .col { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; padding-right: 3px; }
   .col::-webkit-scrollbar { width: 5px; }
   .col::-webkit-scrollbar-thumb { background: #1f2b42; border-radius: 3px; }
 
@@ -158,7 +158,7 @@
   .cat-bar { display: flex; gap: 3px; flex-wrap: wrap; margin-bottom: 6px; }
   .cat-pill { font-family: var(--mono); font-size: 9px; padding: 3px 6px; border-radius: 4px; background: #080d17; border: 1px solid var(--line); color: var(--muted); cursor: pointer; }
   .cat-pill.active { background: rgba(251,191,36,0.2); border-color: var(--amber); color: #fde68a; }
-  .preset-browser-list { display: flex; flex-direction: column; gap: 4px; max-height: 225px; overflow-y: auto; padding-right: 2px; }
+  .preset-browser-list { display: flex; flex-direction: column; gap: 4px; max-height: 310px; overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
   .preset-browser-list::-webkit-scrollbar { width: 5px; }
   .preset-browser-list::-webkit-scrollbar-thumb { background: #1f2b42; border-radius: 3px; }
   .pr-item {
@@ -263,8 +263,8 @@
       <select id="selLoadCeCell" style="width:128px" title="Load .cell Instrument from leif@ce-net"><option value="">📂 ce-net .cell…</option></select>
       <button id="btnRecWav" style="display:none">Rec WAV</button>
       <button id="btnAb" title="Compare Slot A vs Slot B">A/B: A</button>
-      <button id="btnExport">⬇ .cell</button>
-      <button id="btnImport">📂 File</button>
+      <button id="btnExport" title="Save current synth preset as portable .harmony-preset.json file">⬇ Save Preset File</button>
+      <button id="btnImport" title="Load a .harmony-preset.json or .cell preset file from disk">📂 Load Preset File</button>
       <input type="file" id="patchFileInput" accept=".json,.cell" style="display:none" />
       <button id="btnStart" class="primary">▶ POWER ON</button>
     </div>
@@ -687,13 +687,13 @@ return [Math.tanh(l * drv + asym) - Math.tanh(asym), Math.tanh(r * drv - asym) +
   </div>
 </div>
 
-<script src="aether-suite-core.js?v=87"></script>
-<script src="aether-history.js?v=87"></script>
-<script src="aether-dnb-dsp.js?v=87"></script>
-<script src="aether-ai-mixer.js?v=87"></script>
-<script src="aether-voice-dock.js?v=87"></script>
-<script src="aether-pro-ux.js?v=87"></script>
-<script src="aether-global-boot.js?v=87"></script>
+<script src="aether-suite-core.js?v=88"></script>
+<script src="aether-history.js?v=88"></script>
+<script src="aether-dnb-dsp.js?v=88"></script>
+<script src="aether-ai-mixer.js?v=88"></script>
+<script src="aether-voice-dock.js?v=88"></script>
+<script src="aether-pro-ux.js?v=88"></script>
+<script src="aether-global-boot.js?v=88"></script>
 <script src="aether-presets.js?v=85"></script>
 <script>
 (() => {
@@ -1869,23 +1869,60 @@ return [Math.tanh(l * drv + asym) - Math.tanh(asym), Math.tanh(r * drv - asym) +
     });
   });
 
-  // Export / Import full Phase Plant Patch JSON (includes Custom WT, MSEGs, Mod Matrix, 3 Lanes!)
+  // Export / Import full Harmony Preset File (.harmony-preset.json — includes Custom WT, MSEGs, Mod Matrix, 3 Lanes, Hall!)
   document.getElementById('btnExport').addEventListener('click', () => {
-    const payload = { version: 2, sp: Array.from(state.sp), ep: state.ep, wt: Array.from(wtFrames), mseg: [Array.from(msegCurves[0]), Array.from(msegCurves[1])], modSlots: state.modSlots, lanes: state.lanes };
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(payload)], { type: 'application/json' })); a.download = 'aetherplant-pro-patch.json'; a.click();
+    const patchName = (document.getElementById('activePresetBadge')?.textContent || 'harmony-preset').trim();
+    const slug = patchName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'harmony-preset';
+    const bankKey = document.getElementById('selStudioBank')?.value || 'studio:piano';
+    const isReal = Math.round(state.sp[0] || 0) === 12;
+    const synthPatch = {
+      version: 2,
+      studioBank: isReal ? bankKey : '',
+      sp: Array.from(state.sp), ep: state.ep, wt: Array.from(wtFrames),
+      mseg: [Array.from(msegCurves[0]), Array.from(msegCurves[1])],
+      modSlots: state.modSlots, lanes: state.lanes,
+    };
+    const payload = {
+      schema: 'harmony.preset/v1',
+      kind: 'preset',
+      name: patchName,
+      exported_at: new Date().toISOString(),
+      hall: { ir: curHallIrUrl, wet: parseFloat(document.getElementById('pHallWet')?.value || '0.42') },
+      synth_patch: synthPatch,
+      ...synthPatch,
+    };
+    if (window.AetherSuite?.FileIO?.downloadJson) {
+      window.AetherSuite.FileIO.downloadJson(`${slug}.harmony-preset.json`, payload);
+    } else {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })); a.download = `${slug}.harmony-preset.json`; a.click();
+    }
   });
   const patchIn = document.getElementById('patchFileInput');
   document.getElementById('btnImport').addEventListener('click', () => patchIn.click());
   patchIn.addEventListener('change', async (e) => {
     const f = e.target.files[0]; if (!f) return;
-    const o = JSON.parse(await f.text());
-    if (Array.isArray(o.sp)) o.sp.forEach((v, i) => setSynthParam(i, v, true));
-    if (o.ep) for (const [k, v] of Object.entries(o.ep)) setEngineParam(parseInt(k, 10), v, true);
-    if (Array.isArray(o.wt)) { wtFrames.set(o.wt.slice(0, 2048)); sendWorklet({ type: 'wt_update', frames: wtFrames }); }
-    if (Array.isArray(o.mseg)) { msegCurves[0].set(o.mseg[0].slice(0, 64)); msegCurves[1].set(o.mseg[1].slice(0, 64)); sendWorklet({ type: 'mseg_update', idx: 0, points: msegCurves[0] }); sendWorklet({ type: 'mseg_update', idx: 1, points: msegCurves[1] }); }
-    if (Array.isArray(o.modSlots)) { state.modSlots = o.modSlots; renderModMatrix(); pushAllModSlots(); }
-    if (Array.isArray(o.lanes)) { state.lanes = o.lanes; renderLanes(); pushAllLanes(); }
-    syncMpBtn();
+    try {
+      const raw = JSON.parse(await f.text());
+      const o = (raw && raw.synth_patch && typeof raw.synth_patch === 'object') ? raw.synth_patch : raw;
+      if (Array.isArray(o.sp)) o.sp.forEach((v, i) => setSynthParam(i, v, true));
+      if (o.ep) for (const [k, v] of Object.entries(o.ep)) setEngineParam(parseInt(k, 10), v, true);
+      if (Array.isArray(o.wt)) { wtFrames.set(o.wt.slice(0, 2048)); sendWorklet({ type: 'wt_update', frames: wtFrames }); }
+      if (Array.isArray(o.mseg) && o.mseg[0] && o.mseg[1]) { msegCurves[0].set(o.mseg[0].slice(0, 64)); msegCurves[1].set(o.mseg[1].slice(0, 64)); sendWorklet({ type: 'mseg_update', idx: 0, points: msegCurves[0] }); sendWorklet({ type: 'mseg_update', idx: 1, points: msegCurves[1] }); }
+      if (Array.isArray(o.modSlots)) { state.modSlots = o.modSlots; renderModMatrix(); pushAllModSlots(); }
+      if (Array.isArray(o.lanes)) { state.lanes = o.lanes; renderLanes(); pushAllLanes(); }
+      if (o.studioBank && typeof loadStudioBankIntoWasm === 'function') await loadStudioBankIntoWasm(o.studioBank, false);
+      if (raw && raw.hall && raw.hall.ir !== undefined && typeof loadRealHallIr === 'function') {
+        const hi = document.getElementById('selHallIr');
+        if (hi) hi.value = raw.hall.ir;
+        await loadRealHallIr(raw.hall.ir);
+      }
+      syncMpBtn();
+      const b = document.getElementById('activePresetBadge');
+      if (b) b.textContent = `📂 ${(raw?.name || f.name.replace(/\.json$/i, '')).slice(0, 22)}`;
+    } catch (err) {
+      console.error('Preset import error:', err);
+    }
+    e.target.value = '';
   });
 
   const Suite = window.AetherSuite;
@@ -2599,6 +2636,7 @@ return [Math.tanh(l * drv + asym) - Math.tanh(asym), Math.tanh(r * drv - asym) +
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { cancelAllNotes(); activeCvbnmNotes.clear(); activeAutoChordNotes.clear(); activeDegChordNotes.clear(); return; }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.repeat || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
     const k = e.key.toLowerCase();
     if (k === 'z') { state.octave = Math.max(0, state.octave - 1); buildPiano(); return; }

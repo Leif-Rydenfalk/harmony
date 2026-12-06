@@ -1908,17 +1908,21 @@
       if (key === 'z' && !e.shiftKey) {
         if (views.size === 0) return;
         e.preventDefault();
+        e.stopImmediatePropagation();
         undo();
         return;
       }
       if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) {
         if (views.size === 0) return;
         e.preventDefault();
+        e.stopImmediatePropagation();
         redo();
         return;
       }
       if (key === 'h' && !e.shiftKey) {
+        if (views.size === 0) return;
         e.preventDefault();
+        e.stopImmediatePropagation();
         toggleDrawer();
       }
     }, true);
@@ -2637,6 +2641,82 @@
     installGlobalListeners();
   }
 
+  // Exact Browser Back-Button State Restoration (persists pre-exit snapshot across Chrome Back/Forward!)
+  const NAV_SNAP_PREFIX = 'harmony_exact_nav_v1:';
+  function isBackForwardNav() {
+    if (!IS_BROWSER) return false;
+    try {
+      const entries = performance.getEntriesByType && performance.getEntriesByType('navigation');
+      if (entries && entries[0] && entries[0].type === 'back_forward') return true;
+      if (performance.navigation && performance.navigation.type === 2) return true;
+    } catch (_) {}
+    return false;
+  }
+  function saveExactNavSnapshot(viewId, snapshot) {
+    if (!IS_BROWSER || !viewId || !snapshot) return false;
+    try {
+      const key = NAV_SNAP_PREFIX + viewId + ':' + (window.location.search || '');
+      const latestKey = NAV_SNAP_PREFIX + viewId + ':latest';
+      const payload = JSON.stringify({ ts: Date.now(), url: window.location.href, snapshot });
+      sessionStorage.setItem(key, payload);
+      sessionStorage.setItem(latestKey, payload);
+      return true;
+    } catch (_) { return false; }
+  }
+  function loadExactNavSnapshot(viewId) {
+    if (!IS_BROWSER || !viewId) return null;
+    try {
+      const key = NAV_SNAP_PREFIX + viewId + ':' + (window.location.search || '');
+      const raw = sessionStorage.getItem(key) || sessionStorage.getItem(NAV_SNAP_PREFIX + viewId + ':latest');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && parsed.snapshot ? parsed : null;
+    } catch (_) { return null; }
+  }
+  function installExactBackRestore(opts) {
+    if (!IS_BROWSER || !opts || !opts.viewId) return { restored: false };
+    const viewId = opts.viewId;
+    const saveNow = () => {
+      try {
+        const snap = typeof opts.getSnapshot === 'function' ? opts.getSnapshot() : null;
+        if (snap) saveExactNavSnapshot(viewId, snap);
+      } catch (_) {}
+    };
+    let _justApplied = false;
+    window.addEventListener('pagehide', saveNow);
+    window.addEventListener('beforeunload', saveNow);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') saveNow();
+    });
+    document.addEventListener('click', (e) => {
+      const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (a && !a.target) saveNow();
+    }, true);
+    window.addEventListener('pageshow', (e) => {
+      if (_justApplied) return;
+      if (e.persisted || isBackForwardNav()) {
+        const rec = loadExactNavSnapshot(viewId);
+        if (rec && rec.snapshot && typeof opts.applySnapshot === 'function') {
+          _justApplied = true;
+          setTimeout(() => { _justApplied = false; }, 120);
+          opts.applySnapshot(rec.snapshot);
+        }
+      }
+    });
+    if (isBackForwardNav()) {
+      const rec = loadExactNavSnapshot(viewId);
+      if (rec && rec.snapshot && typeof opts.applySnapshot === 'function') {
+        if (opts.autoApply !== false) {
+          _justApplied = true;
+          setTimeout(() => { _justApplied = false; }, 120);
+          try { opts.applySnapshot(rec.snapshot); } catch (_) {}
+        }
+        return { restored: true, snapshot: rec.snapshot, saveNow };
+      }
+    }
+    return { restored: false, snapshot: null, saveNow };
+  }
+
   const AetherHistory = {
     VERSION: '1.0.0',
     FEATURES: FEATURES,
@@ -2698,10 +2778,14 @@
     downloadHistoryBundle: downloadHistoryBundle,
     importHistoryBundle: importHistoryBundle,
 
-    // Crash recovery & UI (Features 9, 10, 11, 12, 19)
+    // Crash recovery, Exact Back-Button Restore & UI (Features 9, 10, 11, 12, 19)
     saveEmergencyRecovery: saveEmergencyRecovery,
     checkCrashRecovery: checkCrashRecovery,
     clearCrashRecovery: storageClearCrash,
+    isBackForwardNav: isBackForwardNav,
+    saveExactNavSnapshot: saveExactNavSnapshot,
+    loadExactNavSnapshot: loadExactNavSnapshot,
+    installExactBackRestore: installExactBackRestore,
     openDrawer: openDrawer,
     closeDrawer: closeDrawer,
     toggleDrawer: toggleDrawer,

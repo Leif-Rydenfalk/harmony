@@ -250,6 +250,10 @@
           <div style="font-weight:800;font-size:11px;color:var(--emerald);">DISTRIBUTED .CELL ACTIONS</div>
           <button class="btn emerald" id="saveBackBtn" style="justify-content:center;">💾 Save FX &amp; Return to Composer</button>
           <button class="btn violet" id="savePresetBtn" style="justify-content:center;">📦 Save FX Rack as .cell Preset</button>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <button class="btn cyan" id="saveRackFileBtn" style="justify-content:center;" title="Download this entire FX &amp; MIDI FX Rack as a .harmony-rack.json file">⬇ Save Rack File</button>
+            <button class="btn" id="loadRackFileBtn" style="justify-content:center;" title="Load a .harmony-rack.json or .cell FX Rack file from disk">📂 Open Rack File</button>
+          </div>
           <button class="btn" id="openMelodyBtn" style="justify-content:center;">🎵 Edit Track Melody →</button>
         </div>
       </div>
@@ -258,13 +262,13 @@
 </div>
 <div class="toast" id="toast"></div>
 
-<script src="aether-suite-core.js?v=87"></script>
-<script src="aether-history.js?v=87"></script>
-<script src="aether-dnb-dsp.js?v=87"></script>
-<script src="aether-ai-mixer.js?v=87"></script>
-<script src="aether-voice-dock.js?v=87"></script>
-<script src="aether-pro-ux.js?v=87"></script>
-<script src="aether-global-boot.js?v=87"></script>
+<script src="aether-suite-core.js?v=88"></script>
+<script src="aether-history.js?v=88"></script>
+<script src="aether-dnb-dsp.js?v=88"></script>
+<script src="aether-ai-mixer.js?v=88"></script>
+<script src="aether-voice-dock.js?v=88"></script>
+<script src="aether-pro-ux.js?v=88"></script>
+<script src="aether-global-boot.js?v=88"></script>
 <script>
 (() => {
   'use strict';
@@ -868,6 +872,35 @@
     $('saveTrackBtn').onclick = () => saveToComposition(false);
     $('saveBackBtn').onclick = () => saveToComposition(true);
     $('savePresetBtn').onclick = saveRackPreset;
+    $('saveRackFileBtn').onclick = () => {
+      const slug = `${(state.activeInst?.name || 'fx-rack').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`;
+      const payload = {
+        schema: 'harmony.rack/v1',
+        kind: 'fx_rack',
+        name: `${state.activeInst?.name || 'Track'} FX Rack`,
+        exported_at: new Date().toISOString(),
+        fx_groups: state.fxGroups,
+        midi_fx: state.midiFx,
+        spatial: { ...engine.spatial },
+      };
+      S.FileIO.downloadJson(`${slug}.harmony-rack.json`, payload);
+      toast(`⬇ Saved ${slug}.harmony-rack.json`);
+    };
+    $('loadRackFileBtn').onclick = async () => {
+      try {
+        const picked = await S.FileIO.pickJsonFile('.json,.cell');
+        if (!picked || !picked.data) return;
+        const d = picked.data;
+        if (Array.isArray(d.fx_groups) && d.fx_groups.length) state.fxGroups = d.fx_groups;
+        else if (Array.isArray(d.fx_rack)) state.fxGroups = defaultGroupsFromLegacy(d.fx_rack);
+        if (Array.isArray(d.midi_fx)) state.midiFx = d.midi_fx;
+        if (d.spatial) { Object.assign(engine.spatial, d.spatial); engine.applySpatial(); }
+        syncEngineFx(); renderMidiFx(); renderChains();
+        toast(`📂 Loaded FX Rack: ${d.name || picked.filename}`);
+      } catch (err) {
+        toast('❌ Could not load rack file');
+      }
+    };
     $('openMelodyBtn').onclick = () => {
       if (state.targetTrackUid) window.location.href = `melody.html?composition=active&track=${encodeURIComponent(state.targetTrackUid)}`;
       else window.location.href = 'melody.html';
@@ -894,6 +927,7 @@
 
     // Ableton Live Keyboard Audition right inside Effects Rack!
     window.addEventListener('keydown', (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA')) return;
       if (e.repeat) return;
       const k = e.key.toLowerCase();
