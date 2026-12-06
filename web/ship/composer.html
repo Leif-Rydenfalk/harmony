@@ -147,6 +147,26 @@
     pointer-events: none; transition: 0.18s; z-index: 99; box-shadow: 0 8px 24px rgba(0,0,0,0.5);
   }
   .toast.show { opacity: 1; }
+  button.rec-live { border-color: rgba(244,63,94,0.7); color: #fda4af; font-family: var(--mono); font-size: 9.5px; }
+  button.rec-live.on { background: rgba(244,63,94,0.34); border-color: #fb7185; color: #fff; box-shadow: 0 0 12px rgba(244,63,94,0.65); }
+  button.arm-on { background: rgba(244,63,94,0.38); border-color: #fb7185; color: #fff; }
+  .tr-dot { cursor: pointer; }
+  .clip-ctx {
+    position: fixed; z-index: 1200; min-width: 215px; background: rgba(12,16,28,0.97);
+    border: 1px solid #384a6e; border-radius: 8px; padding: 5px; display: none;
+    box-shadow: 0 16px 40px rgba(0,0,0,0.72); backdrop-filter: blur(12px);
+    font-family: var(--mono); font-size: 10px;
+  }
+  .clip-ctx.open { display: block; }
+  .clip-ctx-hdr { padding: 4px 8px 6px; color: #fef08a; font-weight: 800; border-bottom: 1px solid #1e293b; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+  .clip-ctx button {
+    display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left;
+    background: transparent; border: none; border-radius: 5px; padding: 5px 8px; color: #e2e8f0; font-family: var(--mono); font-size: 10px; font-weight: 600;
+  }
+  .clip-ctx button:hover { background: rgba(56,189,248,0.18); color: #fff; }
+  .clip-ctx button.danger:hover { background: rgba(244,63,94,0.25); color: #ffe4e6; }
+  .clip-ctx .sep { height: 1px; background: #1e293b; margin: 4px 2px; }
+  .groove-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 </style>
 </head>
 <body>
@@ -157,6 +177,7 @@
       <h1>🎼 COMPOSER</h1>
       <span class="badge" id="statusBadge">PURE ARRANGEMENT</span>
       <button id="btnPlay" class="primary" title="Play from orange Start Line (Space)">▶ PLAY (Space)</button>
+      <button id="btnRecArr" class="rec-live" title="Live MIDI Overdub Record onto Armed/Selected Track (R · Play A-L / W-P or C-V-B-N-M chords or USB MIDI!)">⏺ REC (R)</button>
       <button id="btnStopAll" class="stop-all" title="Stop & cancel ALL notes immediately (Esc)">⏹ STOP ALL</button>
       <button id="btnNewProject" class="mini" style="background:rgba(234,179,8,0.2);border-color:rgba(234,179,8,0.85);color:#fef08a;font-weight:800" title="Archive current project safely out of sight and start a clean New Project from scratch (keeping all saved presets!)">📄 New Project</button>
       <button id="btnLoadDarkDnB" class="mini" style="background:rgba(139,92,246,0.28);border-color:rgba(167,139,250,0.9);color:#ede9fe;font-weight:800" title="Load 174 BPM Dark Sci-Fi DnB Bass Track (consistent DnB beat, dark neuro Reese, prominent vocals!)">🌑 Dark Sci-Fi DnB</button>
@@ -168,6 +189,7 @@
       <button id="btnHistory" class="mini" title="History & Crash Recovery Timeline (Cmd+H)">📜</button>
       <button id="btnCmdPalette" class="mini" style="border-color:rgba(234,179,8,0.75);color:#fef08a;font-weight:700" title="Spotlight Command Palette (Cmd+K) & 100-Feature Explorer">✨ 100 Features (⌘K)</button>
       <input type="number" id="inpBpm" min="40" max="220" value="174" style="width:48px" title="Tempo BPM" />
+      <button id="btnTapBpm" class="mini" title="Tap rhythmically to set song BPM!">TAP</button>
       <select id="selBars" style="width:68px" title="Arrangement Length">
         <option value="4">4 Bars</option><option value="8">8 Bars</option><option value="12">12 Bars</option><option value="16" selected>16 Bars</option>
       </select>
@@ -224,6 +246,31 @@
         </div>
       </div>
 
+      <div class="card" style="border-top:2px solid var(--cyan)">
+        <h2 style="color:var(--cyan)">⚡ INSTANT SONG &amp; GROOVE BUILDER <span>Key+Scale</span></h2>
+        <div style="display:flex;gap:4px;margin-bottom:5px">
+          <select id="selVibe" style="flex:1" title="Musical Vibe / Genre">
+            <option value="cinematic_epic">🎬 Cinematic Epic (i-VI-III-VII)</option>
+            <option value="liquid_dnb" selected>🌊 Liquid DnB (Jazzy 9ths + 2-Step)</option>
+            <option value="neosoul_jazz">🎷 Neo-Soul Jazz (ii9-V13-Imaj9)</option>
+            <option value="lofi_chill">☕ Lofi Chill (Dusty 7ths)</option>
+            <option value="euphoric_house">🪩 Euphoric House (Anthem Piano)</option>
+            <option value="dark_techno">🌑 Dark Techno (Hypnotic Pulse)</option>
+            <option value="nordic_ambient">❄️ Nordic Ambient (Suspended Swells)</option>
+            <option value="pop_anthem">✨ Pop Anthem (I-V-vi-IV)</option>
+          </select>
+        </div>
+        <div style="margin-bottom:5px">
+          <button id="btnBuildSongSketch" class="mini" style="width:100%;background:rgba(56,189,248,0.2);border-color:rgba(56,189,248,0.85);color:#e0f2fe;font-weight:800;padding:5px">🚀 Build 4-Track Song Sketch (Chords+Bass+Drums+Lead)</button>
+        </div>
+        <div class="groove-grid">
+          <button id="btnGenChords" class="mini" style="border-color:rgba(251,191,36,0.6);color:#fef08a">🎹 + Chords</button>
+          <button id="btnGenBass" class="mini" style="border-color:rgba(167,139,250,0.6);color:#ddd6fe">🎸 + Bassline</button>
+          <button id="btnGenDrums" class="mini" style="border-color:rgba(244,63,94,0.6);color:#fda4af">🥁 + Drums</button>
+          <button id="btnGenLead" class="mini" style="border-color:rgba(52,211,153,0.6);color:#a7f3d0">✨ + Melody/Arp</button>
+        </div>
+      </div>
+
       <div class="card">
         <h2>ADD TRACK &amp; SAMPLES <span id="trackCnt">0 TRACKS</span></h2>
         <div style="display:flex;gap:4px;margin-bottom:5px">
@@ -252,8 +299,16 @@
           <b>Drag Clip</b> Move · <b>Alt+Drag</b> Copy · <b>⌘D</b> Dup · <b>Del</b> Delete Track · <b>⌘Z/⌘Y</b> Undo
         </div>
         <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">
+          <select id="selArrSnap" style="width:66px" title="Ableton Grid Snap for Clip Move, Loop Edge &amp; Start Line">
+            <option value="4">1 Bar</option>
+            <option value="1">1/4</option>
+            <option value="0.5" selected>1/8</option>
+            <option value="0.25">1/16</option>
+            <option value="0">Free</option>
+          </select>
           <button id="btnDupClip" class="mini" style="border-color:rgba(52,211,153,0.75);color:#a7f3d0" title="Ableton Duplicate Clip right after its end (Cmd+D)">⧉ Dup (⌘D)</button>
           <button id="btnLoopClip" class="mini" style="border-color:rgba(56,189,248,0.75);color:#bae6fd" title="Loop/tile selected clip across entire arrangement">🔁 Loop Clip</button>
+          <button id="btnSplitClipTop" class="mini" style="border-color:rgba(251,191,36,0.75);color:#fef08a" title="Split selected clip at orange Start Line (Cmd+E)">✂️ Split (⌘E)</button>
           <button id="btnZoomOut" class="mini" title="Zoom Timeline Out">🔍−</button>
           <button id="btnZoomIn" class="mini" title="Zoom Timeline In">🔍+</button>
           <button id="btnPinVocals" class="mini" style="border-color:rgba(244,114,182,0.7);color:#fbcfe8" title="Float all Vocal &amp; Voice tracks to the top">🎤 Vocals</button>
@@ -350,13 +405,15 @@
   </div>
 </div>
 <div class="toast" id="toast"></div>
+<div class="clip-ctx" id="clipCtxMenu"></div>
 
-<script src="aether-suite-core.js?v=88"></script>
-<script src="aether-history.js?v=88"></script>
-<script src="aether-dnb-dsp.js?v=88"></script>
-<script src="aether-ai-mixer.js?v=88"></script>
-<script src="aether-voice-dock.js?v=88"></script>
-<script src="aether-pro-ux.js?v=88"></script>
+<script src="aether-suite-core.js?v=89"></script>
+<script src="aether-music-tools.js?v=89"></script>
+<script src="aether-history.js?v=89"></script>
+<script src="aether-dnb-dsp.js?v=89"></script>
+<script src="aether-ai-mixer.js?v=89"></script>
+<script src="aether-voice-dock.js?v=89"></script>
+<script src="aether-pro-ux.js?v=89"></script>
 <script>
 (() => {
   'use strict';
@@ -502,6 +559,16 @@
 
   let _clipClipboard = null;
   let _zoomX = 1.0;
+  let _arrSnap = 0.5;
+  let _arrRecording = false;
+  let _liveOctave = 3;
+  const _liveHeldVoices = new Map();
+  const _recActiveNotes = new Map();
+  const MT = window.AetherMusicTools;
+  function snapBeatVal(b) {
+    if (!_arrSnap || _arrSnap <= 0) return Math.max(0, Math.round(b * 100) / 100);
+    return Math.max(0, Math.round(b / _arrSnap) * _arrSnap);
+  }
 
   function getVisibleTracks() {
     return window.AetherProUX?.filterTracks
@@ -734,8 +801,9 @@
         : `${tr.notes.length}n · ${tr.type}${mixBadges}${fxTag}`;
       row.innerHTML = `
         <div class="tr-top">
-          <div class="tr-dot" style="background:${tr.col}" title="Double-click to edit Instrument/Synth"></div>
-          <div class="tr-name" title="Double-click to edit Instrument / Synth! (Shift+2×Clk = Melody)">${tr.icon} ${tr.name}<span class="tr-sub">${subTxt}</span></div>
+          <div class="tr-dot" data-a="color" style="background:${tr.col}" title="Click to cycle Ableton Track Color!"></div>
+          <div class="tr-name" data-a="rename" title="2×Click to Rename Track · Click 🎛 to Edit Instrument">${tr.icon} ${tr.name}<span class="tr-sub">${subTxt}</span></div>
+          <button class="mini ${tr.armed ? 'arm-on' : ''}" data-a="arm" title="Arm Track for Live MIDI Recording (R)">●</button>
           <button class="mini" data-a="inst" title="Edit Instrument / Synth" style="color:#fef08a;border-color:rgba(234,179,8,0.45)">🎛</button>
           <button class="mini ${tr.mute ? 'stop-all' : ''}" data-a="m" title="Mute Track">M</button>
           <button class="mini ${tr.solo ? 'active' : ''}" data-a="s" title="Solo Track">S</button>
@@ -746,23 +814,62 @@
           <span style="font-family:var(--mono);font-size:8.2px;color:var(--muted)">VOL</span>
           <input type="range" min="0" max="1.25" step="0.02" value="${tr.vol}" />
           <span style="font-family:var(--mono);font-size:8.2px;width:28px;text-align:right">${Math.round(tr.vol * 100)}%</span>
+          <button class="mini" data-a="duptr" title="Duplicate entire Track + Clips + FX" style="padding:1px 4px;font-size:8px">⧉</button>
+          <button class="mini" data-a="up" title="Move Track Up" style="padding:1px 3px;font-size:8px">▲</button>
+          <button class="mini" data-a="dn" title="Move Track Down" style="padding:1px 3px;font-size:8px">▼</button>
         </div>
       `;
       row.onclick = (e) => {
         if (e.target.closest('button,input')) return;
         state.selUid = tr.uid; renderTrackList(); renderInspector(); drawArrangement();
       };
-      // FEATURE 81: Double-clicking left instrument selector edits the track's Instrument / Synth!
+      row.querySelector('[data-a="color"]').onclick = (e) => {
+        e.stopPropagation();
+        const cols = MT?.TRACK_COLORS || ['#38bdf8', '#f59e0b', '#34d399', '#a78bfa', '#fb7185'];
+        const cur = cols.indexOf(tr.col);
+        tr.col = cols[(cur + 1) % cols.length];
+        renderAll(); commitHistoryNow(`Recolor Track: ${tr.name}`);
+      };
       row.ondblclick = (e) => {
         if (e.target.closest('button,input')) return;
-        if (e.shiftKey) openMelodyEditor(tr.uid);
-        else openTrackInstrumentEditor(tr);
+        if (e.shiftKey) { openMelodyEditor(tr.uid); return; }
+        const nm = prompt('Rename Track:', tr.name);
+        if (nm && nm.trim()) { tr.name = nm.trim(); renderAll(); commitHistoryNow(`Rename Track: ${tr.name}`); }
+      };
+      row.querySelector('[data-a="arm"]').onclick = () => {
+        const next = !tr.armed;
+        state.tracks.forEach((x) => { x.armed = false; });
+        tr.armed = next;
+        state.selUid = tr.uid;
+        renderTrackList(); drawArrangement();
+        toast(tr.armed ? `● Armed "${tr.name}" — Play A–L / C–M or press R to record!` : `Disarmed "${tr.name}"`);
       };
       row.querySelector('[data-a="inst"]').onclick = () => openTrackInstrumentEditor(tr);
       row.querySelector('[data-a="m"]').onclick = () => { tr.mute = !tr.mute; renderTrackList(); drawArrangement(); commitHistoryNow(`Toggle Mute: ${tr.name}`); };
       row.querySelector('[data-a="s"]').onclick = () => { tr.solo = !tr.solo; renderTrackList(); drawArrangement(); commitHistoryNow(`Toggle Solo: ${tr.name}`); };
       row.querySelector('[data-a="fx"]').onclick = async () => { await saveProjectNow(); window.location.href = `effects.html?track=${encodeURIComponent(tr.uid)}`; };
       row.querySelector('[data-a="del"]').onclick = () => deleteTrackByUid(tr.uid);
+      row.querySelector('[data-a="duptr"]').onclick = () => {
+        const clone = makeTrack(tr.catId || 'piano', tr.notes.map((n) => ({ ...n })), {
+          ...tr, uid: undefined, name: `${tr.name} (Copy)`,
+          midi_fx: tr.midi_fx ? JSON.parse(JSON.stringify(tr.midi_fx)) : [],
+          fx_groups: tr.fx_groups ? JSON.parse(JSON.stringify(tr.fx_groups)) : null,
+          fx_rack: tr.fx_rack ? JSON.parse(JSON.stringify(tr.fx_rack)) : null,
+        });
+        const idx = state.tracks.indexOf(tr);
+        state.tracks.splice(idx + 1, 0, clone);
+        state.selUid = clone.uid;
+        renderAll(); commitHistoryNow(`Duplicate Track: ${tr.name}`);
+        toast(`⧉ Duplicated full track "${tr.name}" (⌘Z to Undo)`);
+      };
+      row.querySelector('[data-a="up"]').onclick = () => {
+        const idx = state.tracks.indexOf(tr);
+        if (idx > 0) { const [m] = state.tracks.splice(idx, 1); state.tracks.splice(idx - 1, 0, m); renderAll(); commitHistoryNow(`Move Track Up: ${tr.name}`); }
+      };
+      row.querySelector('[data-a="dn"]').onclick = () => {
+        const idx = state.tracks.indexOf(tr);
+        if (idx >= 0 && idx < state.tracks.length - 1) { const [m] = state.tracks.splice(idx, 1); state.tracks.splice(idx + 1, 0, m); renderAll(); commitHistoryNow(`Move Track Down: ${tr.name}`); }
+      };
       row.querySelector('input[type="range"]').oninput = (e) => {
         tr.vol = parseFloat(e.target.value);
         row.querySelector('.tr-bot span:last-child').textContent = Math.round(tr.vol * 100) + '%';
@@ -1169,12 +1276,12 @@
     const x = e.clientX - r.left, y = e.clientY - r.top;
     const g = arrGeom();
     if (dragMode === 'start') {
-      const b = Math.round(xToBeat(x, g) * 2) / 2;
+      const b = snapBeatVal(xToBeat(x, g));
       state.startBeat = b;
       if (!state.playing) state.curBeat = b;
       drawArrangement();
     } else if (dragMode === 'loop' && window.AetherProUX?.loop) {
-      const b = Math.round(xToBeat(x, g) * 2) / 2;
+      const b = snapBeatVal(xToBeat(x, g));
       const lo = Math.min(dragLoopAnchor, b), hi = Math.max(dragLoopAnchor + 2, b);
       window.AetherProUX.loop.setLoop(lo, hi, true);
       drawArrangement();
@@ -1184,11 +1291,11 @@
       dragAutoLane.points.sort((a, b) => a.b - b.b);
       drawArrangement();
     } else if (dragMode === 'sample_clip' && dragTrack && dragOrigBeats) {
-      const delta = Math.round(((x - dragOriginX) / g.pxPerBeat) * 2) / 2;
+      const delta = snapBeatVal(Math.max(0, dragOrigBeats[0] + ((x - dragOriginX) / g.pxPerBeat))) - dragOrigBeats[0];
       dragTrack.sampleStartBeat = Math.max(0, dragOrigBeats[0] + delta);
       drawArrangement();
     } else if (dragMode === 'loop_edge' && dragTrack && dragOrigNotesCopy) {
-      const rawEnd = Math.round(xToBeat(x, g) * 2) / 2;
+      const rawEnd = snapBeatVal(xToBeat(x, g));
       const targetEnd = Math.max(dragPhraseStart + 1, Math.min(256, rawEnd));
       if (targetEnd > state.bars * 4 && state.bars < 64) {
         state.bars = Math.min(64, Math.ceil(targetEnd / 4) + 2);
@@ -1209,7 +1316,7 @@
       drawArrangement();
     } else if ((dragMode === 'clip' || dragMode === 'copy_clip') && dragTrack && dragOrigBeats) {
       const rawDelta = (x - dragOriginX) / g.pxPerBeat;
-      const delta = Math.round(rawDelta * 2) / 2;
+      const delta = (_arrSnap > 0) ? Math.round(rawDelta / _arrSnap) * _arrSnap : Math.round(rawDelta * 100) / 100;
       const minOrig = Math.min(...dragOrigBeats);
       const clampedDelta = Math.max(-minOrig, delta);
       if (dragMode === 'clip') {
@@ -1650,8 +1757,236 @@
     $('btnDelSelTrackTop').onclick = () => { const tr = getSelTrack(); if (tr) deleteTrackByUid(tr.uid); };
     $('btnDupClip').onclick = duplicateSelectedClip;
     $('btnLoopClip').onclick = loopSelectedClipAcrossBars;
+    $('btnSplitClipTop').onclick = splitSelectedClipAtPlayhead;
+    $('selArrSnap').onchange = (e) => { _arrSnap = parseFloat(e.target.value) || 0; toast(_arrSnap ? `Grid Snap: ${_arrSnap} beat` : 'Grid Snap: Free'); };
     $('btnZoomIn').onclick = () => { _zoomX = Math.min(4.0, _zoomX * 1.25); drawArrangement(); };
     $('btnZoomOut').onclick = () => { _zoomX = Math.max(0.75, _zoomX / 1.25); drawArrangement(); };
+
+    // TAP TEMPO
+    if (MT?.createTapTempo) {
+      const doTap = MT.createTapTempo((bpm, count) => {
+        state.bpm = bpm;
+        $('inpBpm').value = bpm;
+        toast(`🥁 Tap Tempo: ${bpm} BPM (${count} taps)`);
+      });
+      $('btnTapBpm').onclick = () => doTap();
+    }
+
+    // SPLIT CLIP HELPER (⌘E + Button + Right-Click Context Menu)
+    function splitSelectedClipAtPlayhead() {
+      const tr = getSelTrack();
+      if (!tr || !tr.notes?.length) { toast('Select a MIDI clip first'); return; }
+      const cut = state.startBeat;
+      const left = [], right = [];
+      for (const n of tr.notes) {
+        if (n.b + n.d <= cut + 0.001) left.push({ ...n });
+        else if (n.b >= cut - 0.001) right.push({ ...n });
+        else {
+          left.push({ ...n, d: Math.max(0.125, Math.round((cut - n.b) * 1000) / 1000) });
+          right.push({ ...n, b: cut, d: Math.max(0.125, Math.round((n.b + n.d - cut) * 1000) / 1000) });
+        }
+      }
+      if (left.length && right.length) {
+        tr.notes = left;
+        const part2 = makeTrack(tr.catId || 'piano', right, {
+          ...tr, uid: undefined, name: `${tr.name} (Split)`,
+          midi_fx: tr.midi_fx ? JSON.parse(JSON.stringify(tr.midi_fx)) : [],
+          fx_groups: tr.fx_groups ? JSON.parse(JSON.stringify(tr.fx_groups)) : null,
+        });
+        const idx = state.tracks.indexOf(tr);
+        state.tracks.splice(idx + 1, 0, part2);
+        state.selUid = part2.uid;
+        renderAll(); commitHistoryNow(`Split Clip at Beat ${cut.toFixed(1)}`);
+        toast(`✂️ Split "${tr.name}" at Beat ${cut.toFixed(1)} (⌘Z to Undo)`);
+      } else {
+        toast('Place the orange Start Line inside the clip before splitting (⌘E)');
+      }
+    }
+
+    // INSTANT SONG & GROOVE BUILDER!
+    function findChordSourceNotes() {
+      const sel = getSelTrack();
+      if (sel && sel.notes?.length >= 4) return sel.notes;
+      const cand = state.tracks.find((t) => /chord|piano|pad|rhodes|keys/i.test(t.name) && t.notes?.length >= 4);
+      return cand ? cand.notes : null;
+    }
+    function addGeneratedTrack(kind) {
+      if (!MT) return;
+      const vibe = $('selVibe').value || 'liquid_dnb';
+      const vMeta = MT.VIBE_PRESETS[vibe] || MT.VIBE_PRESETS.liquid_dnb;
+      const bars = Math.max(4, state.bars);
+      let tr = null;
+      if (kind === 'chords') {
+        const notes = MT.generateChordProgression(vibe, state.rootKey, state.scale, bars);
+        const cat = vibe === 'neosoul_jazz' || vibe === 'lofi_chill' ? 'synth_rhodes' : (vibe === 'dark_techno' ? 'synth_cs80' : 'piano');
+        tr = makeTrack(cat, notes, { name: `🎹 ${vMeta.name} Chords`, col: '#f59e0b', highpassHz: 140, vol: 0.84 });
+      } else if (kind === 'bass') {
+        const notes = MT.generateBassline(vibe, state.rootKey, state.scale, bars, findChordSourceNotes());
+        const cat = (vibe === 'liquid_dnb' || vibe === 'dark_techno' || vibe === 'euphoric_house') ? 'synth_moog' : 'contrabass';
+        tr = makeTrack(cat, notes, { name: `🎸 ${vMeta.name} Bass`, col: '#a78bfa', vol: 0.94 });
+      } else if (kind === 'drums') {
+        const notes = MT.generateDrumGroove(vibe, bars);
+        tr = makeTrack('timpani', notes, { name: `🥁 ${vMeta.name} Drums`, icon: '🥁', col: '#fb7185', sidechainTrigger: true, vol: 0.95 });
+      } else if (kind === 'lead') {
+        const notes = MT.generateMelodyOrArp(vibe, state.rootKey, state.scale, bars, findChordSourceNotes());
+        const cat = (vibe === 'cinematic_epic' || vibe === 'nordic_ambient') ? 'violin' : 'synth_cs80';
+        tr = makeTrack(cat, notes, { name: `✨ ${vMeta.name} Melody`, col: '#34d399', highpassHz: 200, vol: 0.82 });
+      }
+      if (!tr) return;
+      state.tracks.push(tr);
+      state.selUid = tr.uid;
+      renderAll();
+      commitHistoryNow(`Generate ${tr.name}`);
+      toast(`⚡ Added ${tr.name} (${tr.notes.length} notes · ⌘Z to Undo)`);
+    }
+    $('btnGenChords').onclick = () => addGeneratedTrack('chords');
+    $('btnGenBass').onclick = () => addGeneratedTrack('bass');
+    $('btnGenDrums').onclick = () => addGeneratedTrack('drums');
+    $('btnGenLead').onclick = () => addGeneratedTrack('lead');
+    $('btnBuildSongSketch').onclick = () => {
+      if (!MT) return;
+      const vibe = $('selVibe').value || 'liquid_dnb';
+      const vMeta = MT.VIBE_PRESETS[vibe] || MT.VIBE_PRESETS.liquid_dnb;
+      state.bpm = vMeta.bpm;
+      $('inpBpm').value = state.bpm;
+      const bars = Math.max(8, state.bars);
+      const chordNotes = MT.generateChordProgression(vibe, state.rootKey, state.scale, bars);
+      const bassNotes = MT.generateBassline(vibe, state.rootKey, state.scale, bars, chordNotes);
+      const drumNotes = MT.generateDrumGroove(vibe, bars);
+      const leadNotes = MT.generateMelodyOrArp(vibe, state.rootKey, state.scale, bars, chordNotes);
+      const chCat = vibe === 'neosoul_jazz' || vibe === 'lofi_chill' ? 'synth_rhodes' : 'piano';
+      const bsCat = (vibe === 'liquid_dnb' || vibe === 'dark_techno' || vibe === 'euphoric_house') ? 'synth_moog' : 'contrabass';
+      const ldCat = (vibe === 'cinematic_epic' || vibe === 'nordic_ambient') ? 'violin' : 'synth_cs80';
+      const added = [
+        makeTrack('timpani', drumNotes, { name: `🥁 ${vMeta.name} Drums`, icon: '🥁', col: '#fb7185', sidechainTrigger: true, vol: 0.94 }),
+        makeTrack(bsCat, bassNotes, { name: `🎸 ${vMeta.name} Bass`, col: '#a78bfa', sidechainDepth: 0.35, vol: 0.92 }),
+        makeTrack(chCat, chordNotes, { name: `🎹 ${vMeta.name} Chords`, col: '#f59e0b', highpassHz: 150, sidechainDepth: 0.25, vol: 0.80 }),
+        makeTrack(ldCat, leadNotes, { name: `✨ ${vMeta.name} Lead`, col: '#34d399', highpassHz: 220, vol: 0.78 }),
+      ];
+      state.tracks.push(...added);
+      state.selUid = added[2].uid;
+      renderAll();
+      commitHistoryNow(`Build 4-Track ${vMeta.name} Sketch`);
+      toast(`🚀 Built 4-Track "${vMeta.name}" Song Sketch @ ${state.bpm} BPM! Press Space to Play! (⌘Z to Undo)`);
+    };
+
+    // RIGHT-CLICK ABLETON CLIP CONTEXT MENU!
+    const ctxMenu = $('clipCtxMenu');
+    function hideCtxMenu() { ctxMenu.classList.remove('open'); }
+    document.addEventListener('click', hideCtxMenu);
+    arrCv.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const r = arrCv.getBoundingClientRect();
+      const y = e.clientY - r.top;
+      const g = arrGeom();
+      const ti = Math.floor(y / g.laneH);
+      const tr = g.visibleTracks[ti];
+      if (!tr) return;
+      state.selUid = tr.uid;
+      renderTrackList(); renderInspector(); drawArrangement();
+      const items = [
+        { lbl: '🎵 Open in Piano Roll', k: '2×Clk', fn: () => openMelodyEditor(tr.uid) },
+        { lbl: '🎛 Edit Instrument / Synth', k: '', fn: () => openTrackInstrumentEditor(tr) },
+        { sep: true },
+        { lbl: '⧉ Duplicate Clip', k: '⌘D', fn: () => duplicateSelectedClip() },
+        { lbl: '🔁 Loop Clip Across Song', k: '', fn: () => loopSelectedClipAcrossBars() },
+        { lbl: '✂️ Split at Start Line', k: '⌘E', fn: () => splitSelectedClipAtPlayhead() },
+        { sep: true },
+        { lbl: '⬆️ Transpose +12 (Octave Up)', k: '', fn: () => { tr.notes = MT.transposeNotes(tr.notes, 12); renderAll(); commitHistoryNow(`Transpose +12: ${tr.name}`); toast('Transposed +12st (⌘Z Undo)'); } },
+        { lbl: '⬇️ Transpose −12 (Octave Down)', k: '', fn: () => { tr.notes = MT.transposeNotes(tr.notes, -12); renderAll(); commitHistoryNow(`Transpose -12: ${tr.name}`); toast('Transposed −12st (⌘Z Undo)'); } },
+        { lbl: '🎼 Snap Clip to Active Scale', k: '', fn: () => { tr.notes = MT.snapNotesToScale(tr.notes, state.rootKey, state.scale); renderAll(); commitHistoryNow(`Snap to Scale: ${tr.name}`); toast('Snapped all clip notes to scale!'); } },
+        { lbl: '🎸 Strum Chords', k: '', fn: () => { tr.notes = MT.strumNotes(tr.notes, 0.06); renderAll(); commitHistoryNow(`Strum Clip: ${tr.name}`); toast('Strummed clip chords!'); } },
+        { lbl: '✨ Arpeggiate Chords', k: '', fn: () => { tr.notes = MT.arpeggiateChords(tr.notes, 0.25, 'updown'); renderAll(); commitHistoryNow(`Arpeggiate: ${tr.name}`); toast('Arpeggiated clip chords!'); } },
+        { lbl: '🔀 Reverse Clip', k: '', fn: () => { tr.notes = MT.reverseNotes(tr.notes); renderAll(); commitHistoryNow(`Reverse Clip: ${tr.name}`); toast('Reversed clip!'); } },
+        { lbl: '⏩ Double-Time (2× Speed)', k: '', fn: () => { tr.notes = MT.scaleTimeNotes(tr.notes, 0.5); renderAll(); commitHistoryNow(`Double-Time: ${tr.name}`); toast('Clip set to Double-Time (2×)!'); } },
+        { lbl: '⏪ Half-Time (0.5× Speed)', k: '', fn: () => { tr.notes = MT.scaleTimeNotes(tr.notes, 2.0); renderAll(); commitHistoryNow(`Half-Time: ${tr.name}`); toast('Clip set to Half-Time (0.5×)!'); } },
+        { lbl: '📐 Quantize Clip to Grid', k: '', fn: () => { tr.notes = MT.quantizeNotes(tr.notes, _arrSnap || 0.25); renderAll(); commitHistoryNow(`Quantize Clip: ${tr.name}`); toast('Quantized clip to grid!'); } },
+        { lbl: '✨ Humanize Timing & Velocity', k: '', fn: () => { tr.notes = MT.humanizeNotes(tr.notes); renderAll(); commitHistoryNow(`Humanize Clip: ${tr.name}`); toast('Humanized clip groove!'); } },
+        { sep: true },
+        { lbl: '⬇ Export Clip as .MID', k: '', fn: () => S.CellClient.exportStandardMidi([{ name: tr.name, notes: tr.notes.map((n) => ({ b: n.b, d: n.d, n: n.n, v: S.velToNorm(n.vel) })) }], state.bpm, `${tr.name.replace(/[^a-z0-9]+/gi, '-')}.mid`) },
+        { lbl: '⬇ Export Clip as .JSON', k: '', fn: () => S.FileIO.downloadJson(`${tr.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.harmony-melody.json`, { schema: 'harmony/melody@1', kind: 'melody', name: tr.name, bpm: state.bpm, bars: state.bars, rootKey: state.rootKey, scale: state.scale, notes: tr.notes }) },
+        { sep: true },
+        { lbl: '🧹 Clear Clip Notes', k: '', danger: true, fn: () => { tr.notes = []; renderAll(); commitHistoryNow(`Clear Notes: ${tr.name}`); toast(`Cleared notes on "${tr.name}"`); } },
+        { lbl: '✕ Delete Track', k: 'Del', danger: true, fn: () => deleteTrackByUid(tr.uid) },
+      ];
+      ctxMenu.innerHTML = `<div class="clip-ctx-hdr">${tr.icon} ${tr.name} (${tr.notes.length}n)</div>`;
+      items.forEach((it) => {
+        if (it.sep) { const d = document.createElement('div'); d.className = 'sep'; ctxMenu.appendChild(d); return; }
+        const b = document.createElement('button');
+        if (it.danger) b.className = 'danger';
+        b.innerHTML = `<span>${it.lbl}</span><span style="color:#64748b;font-size:9px">${it.k || ''}</span>`;
+        b.onclick = (ev) => { ev.stopPropagation(); hideCtxMenu(); it.fn(); };
+        ctxMenu.appendChild(b);
+      });
+      const mx = Math.min(window.innerWidth - 240, e.clientX);
+      const my = Math.min(window.innerHeight - 420, e.clientY);
+      ctxMenu.style.left = Math.max(8, mx) + 'px';
+      ctxMenu.style.top = Math.max(8, my) + 'px';
+      ctxMenu.classList.add('open');
+    });
+
+    // LIVE ARRANGEMENT RECORDING (⏺ REC / R) & LIVE KEYBOARD JAMMING RIGHT INSIDE COMPOSER!
+    function getArmedOrSelectedTrack() {
+      return state.tracks.find((t) => t.armed) || getSelTrack();
+    }
+    function toggleArrRecord() {
+      _arrRecording = !_arrRecording;
+      $('btnRecArr').classList.toggle('on', _arrRecording);
+      $('btnRecArr').textContent = _arrRecording ? '⏺ RECORDING… (R)' : '⏺ REC (R)';
+      if (_arrRecording) {
+        const tr = getArmedOrSelectedTrack();
+        if (tr) { tr.armed = true; state.selUid = tr.uid; renderTrackList(); }
+        if (!state.playing) startPlayback();
+        toast(`⏺ Live Overdub Recording onto "${tr ? tr.name : 'track'}" — Play keys A–L / W–P, C–M chords, or USB MIDI!`);
+      } else {
+        for (const [m, rec] of _recActiveNotes.entries()) {
+          rec.note.d = Math.max(0.18, Math.round((Math.max(0.18, state.curBeat - rec.startBeat)) * 1000) / 1000);
+        }
+        _recActiveNotes.clear();
+        renderAll();
+        commitHistoryNow('Live MIDI Overdub Recording');
+        toast('⏹ Recording saved to track (⌘Z to Undo)');
+      }
+    }
+    $('btnRecArr').onclick = toggleArrRecord;
+
+    async function composerLiveNoteOn(midi, vel = 96) {
+      const tr = getArmedOrSelectedTrack();
+      if (!tr) return;
+      await engine.ensureReady();
+      const v = await engine.triggerInstrument(tr, midi, vel, null);
+      if (v) _liveHeldVoices.set(midi, v);
+      if (_arrRecording && state.playing) {
+        const b = snapBeatVal(state.curBeat);
+        const noteObj = { b, d: 0.5, n: midi, vel };
+        tr.notes.push(noteObj);
+        _recActiveNotes.set(midi, { note: noteObj, startBeat: state.curBeat });
+        drawArrangement();
+      }
+    }
+    function composerLiveNoteOff(midi) {
+      const v = _liveHeldVoices.get(midi);
+      if (v) { try { engine.releaseVoice(v); } catch (_) {} _liveHeldVoices.delete(midi); }
+      const rec = _recActiveNotes.get(midi);
+      if (rec) {
+        const dur = Math.max(0.18, state.curBeat - rec.startBeat);
+        rec.note.d = _arrSnap > 0 ? Math.max(_arrSnap * 0.5, Math.round(dur / _arrSnap) * _arrSnap) : Math.round(dur * 1000) / 1000;
+        _recActiveNotes.delete(midi);
+        drawArrangement();
+      }
+    }
+    if (navigator.requestMIDIAccess) {
+      navigator.requestMIDIAccess().then((acc) => {
+        const bind = () => acc.inputs.forEach((inp) => {
+          inp.onmidimessage = (e) => {
+            const [st, d1, d2] = e.data;
+            if ((st & 0xf0) === 0x90 && d2 > 0) composerLiveNoteOn(d1, d2);
+            else if ((st & 0xf0) === 0x80 || ((st & 0xf0) === 0x90 && d2 === 0)) composerLiveNoteOff(d1);
+          };
+        });
+        bind(); acc.onstatechange = bind;
+      }).catch(() => {});
+    }
 
     // Save & Open Project / Melody / Preset .json files!
     $('btnSaveFile').onclick = () => {
@@ -1710,38 +2045,7 @@
       const mod = e.metaKey || e.ctrlKey;
       const k = String(e.key || '').toLowerCase();
       if (mod && k === 'd') { e.preventDefault(); duplicateSelectedClip(); return; }
-      if (mod && k === 'e') {
-        const tr = getSelTrack();
-        if (tr && tr.notes?.length) {
-          e.preventDefault();
-          const cut = state.startBeat;
-          const left = [], right = [];
-          for (const n of tr.notes) {
-            if (n.b + n.d <= cut + 0.001) left.push({ ...n });
-            else if (n.b >= cut - 0.001) right.push({ ...n });
-            else {
-              left.push({ ...n, d: Math.max(0.125, Math.round((cut - n.b) * 1000) / 1000) });
-              right.push({ ...n, b: cut, d: Math.max(0.125, Math.round((n.b + n.d - cut) * 1000) / 1000) });
-            }
-          }
-          if (left.length && right.length) {
-            tr.notes = left;
-            const part2 = makeTrack(tr.catId || 'piano', right, {
-              ...tr, uid: undefined, name: `${tr.name} (Split)`,
-              midi_fx: tr.midi_fx ? JSON.parse(JSON.stringify(tr.midi_fx)) : [],
-              fx_groups: tr.fx_groups ? JSON.parse(JSON.stringify(tr.fx_groups)) : null,
-            });
-            const idx = state.tracks.indexOf(tr);
-            state.tracks.splice(idx + 1, 0, part2);
-            state.selUid = part2.uid;
-            renderAll(); commitHistoryNow(`Split Clip at Beat ${cut.toFixed(1)}`);
-            toast(`✂️ Split "${tr.name}" at Beat ${cut.toFixed(1)} (⌘Z to Undo)`);
-          } else {
-            toast('Place the orange Start Line inside the clip before pressing ⌘E to split');
-          }
-        }
-        return;
-      }
+      if (mod && k === 'e') { e.preventDefault(); splitSelectedClipAtPlayhead(); return; }
       if (mod && k === 'c') {
         const tr = getSelTrack();
         if (tr && tr.notes?.length) { e.preventDefault(); _clipClipboard = tr.notes.map((n) => ({ ...n })); toast(`📋 Copied clip "${tr.name}" (${tr.notes.length} notes)`); }
@@ -1764,8 +2068,39 @@
         if (tr) { e.preventDefault(); deleteTrackByUid(tr.uid); }
         return;
       }
-      if (e.code === 'Space') { e.preventDefault(); state.playing ? hardStopAll() : startPlayback(); }
-      else if (e.code === 'Escape') { e.preventDefault(); hardStopAll(); }
+      if (e.code === 'Space') { e.preventDefault(); if (state.playing) { if (_arrRecording) toggleArrRecord(); hardStopAll(); } else startPlayback(); return; }
+      if (e.code === 'Escape') { e.preventDefault(); if (_arrRecording) toggleArrRecord(); hardStopAll(); hideCtxMenu(); return; }
+      if (mod || e.altKey || e.repeat) return;
+      if (k === 'r') { e.preventDefault(); toggleArrRecord(); return; }
+      if (k === 'z') { _liveOctave = Math.max(1, _liveOctave - 1); toast(`🎹 Live Jam Octave: C${_liveOctave}`); return; }
+      if (k === 'x') { _liveOctave = Math.min(6, _liveOctave + 1); toast(`🎹 Live Jam Octave: C${_liveOctave}`); return; }
+      const cvIdx = S.CHORD_KEYS ? S.CHORD_KEYS.indexOf(k) : -1;
+      if (cvIdx >= 0) {
+        const cfg = S.loadCvbnmConfig()[cvIdx];
+        if (cfg) {
+          const ch = S.buildScaleChord(state.rootKey, state.scale, (_liveOctave + 1) * 12, cfg.deg, cfg.voicing);
+          ch.notes.forEach((m) => composerLiveNoteOn(m, 94));
+        }
+        return;
+      }
+      if (S.ABLETON_NOTE_KEYS && (k in S.ABLETON_NOTE_KEYS)) {
+        composerLiveNoteOn((_liveOctave + 1) * 12 + S.ABLETON_NOTE_KEYS[k], 98);
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      const k = String(e.key || '').toLowerCase();
+      const cvIdx = S.CHORD_KEYS ? S.CHORD_KEYS.indexOf(k) : -1;
+      if (cvIdx >= 0) {
+        const cfg = S.loadCvbnmConfig()[cvIdx];
+        if (cfg) {
+          const ch = S.buildScaleChord(state.rootKey, state.scale, (_liveOctave + 1) * 12, cfg.deg, cfg.voicing);
+          ch.notes.forEach((m) => composerLiveNoteOff(m));
+        }
+        return;
+      }
+      if (S.ABLETON_NOTE_KEYS && (k in S.ABLETON_NOTE_KEYS)) {
+        composerLiveNoteOff((_liveOctave + 1) * 12 + S.ABLETON_NOTE_KEYS[k]);
+      }
     });
     window.addEventListener('resize', drawArrangement);
   }

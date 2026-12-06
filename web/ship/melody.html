@@ -172,12 +172,33 @@
           <span class="badge" id="selBadge" style="color:var(--cyan)">0 sel</span>
         </div>
         <div class="pr-group">
+          <button id="btnFoldScale" class="mini" style="border-color:rgba(251,191,36,0.65);color:#fef08a" title="Ableton Scale Fold: hide out-of-scale rows so every click is in key!">🔒 Fold Scale</button>
+          <button id="btnGhostTracks" class="mini active" style="border-color:rgba(167,139,250,0.65);color:#ddd6fe" title="Show translucent Ghost Notes from other Composition tracks behind your piano roll!">👻 Ghosts: ON</button>
+          <select id="selStampMode" style="width:92px" title="Chord Stamp Tool: 1-click draw Single notes or full In-Scale Chords!">
+            <option value="single" selected>✏️ Single Note</option>
+            <option value="triad">🎹 Triad Chord</option>
+            <option value="7th">🎹 7th Chord</option>
+            <option value="9th">🎹 Lush 9th</option>
+            <option value="sus4">🎹 Sus4 Chord</option>
+            <option value="power">🎸 Power 5th</option>
+            <option value="octaves">🔊 Octaves</option>
+          </select>
           <button id="btnDupNotes" class="mini" style="border-color:rgba(52,211,153,0.7);color:#a7f3d0" title="Duplicate selected/all notes right after end (Cmd+D)">⧉ Dup (⌘D)</button>
           <button id="btnLoopMel" class="mini" style="border-color:rgba(56,189,248,0.7);color:#bae6fd" title="Loop melody ×2 cleanly (extends bars if needed)">🔁 Loop ×2</button>
           <button id="btnHumanize" class="mini" title="Subtle organic timing offset (+-15ms) + velocity variation (+-14)">✨ Humanize</button>
           <button id="btnCresc" class="mini">📈 Cresc</button>
           <button id="btnDecresc" class="mini">📉 Decr</button>
           <button id="btnLegato" class="mini">〰 Legato</button>
+          <button id="btnOctUpNotes" class="mini" title="Transpose selected/all notes +1 Octave">+Oct</button>
+          <button id="btnOctDnNotes" class="mini" title="Transpose selected/all notes -1 Octave">−Oct</button>
+          <button id="btnSnapScale" class="mini" title="Snap selected/all notes into active Key &amp; Scale">🎼 Snap Scale</button>
+          <button id="btnStrumNotes" class="mini" title="Strum simultaneous chord notes like guitar/piano">🎸 Strum</button>
+          <button id="btnArpNotes" class="mini" title="Turn block chords into flowing Up-Down Arpeggio">✨ Arp</button>
+          <button id="btnRevNotes" class="mini" title="Reverse melody order">🔀 Rev</button>
+          <button id="btnInvertNotes" class="mini" title="Melodic inversion in active scale">🙃 Inv</button>
+          <button id="btnDblTime" class="mini" title="Double-Time (2× speed)">⏩ 2×</button>
+          <button id="btnHalfTime" class="mini" title="Half-Time (0.5× speed)">⏪ ½×</button>
+          <button id="btnGenRiff" class="mini" style="border-color:rgba(52,211,153,0.75);color:#a7f3d0" title="Generate a fresh musical melody idea in your active Key &amp; Scale!">🎵 Gen Riff</button>
           <button id="btnDelSel" class="mini" title="Delete selected notes (Delete / Backspace)">🗑 Del Sel</button>
           <button id="btnClear" class="mini">Clear All</button>
           <button id="btnPrZoomOut" class="mini" title="Zoom Time Out">🔍−</button>
@@ -252,16 +273,18 @@
   </div>
 </div>
 
-<script src="aether-suite-core.js?v=88"></script>
-<script src="aether-history.js?v=88"></script>
-<script src="aether-dnb-dsp.js?v=88"></script>
-<script src="aether-ai-mixer.js?v=88"></script>
-<script src="aether-voice-dock.js?v=88"></script>
-<script src="aether-pro-ux.js?v=88"></script>
-<script src="aether-global-boot.js?v=88"></script>
+<script src="aether-suite-core.js?v=89"></script>
+<script src="aether-music-tools.js?v=89"></script>
+<script src="aether-history.js?v=89"></script>
+<script src="aether-dnb-dsp.js?v=89"></script>
+<script src="aether-ai-mixer.js?v=89"></script>
+<script src="aether-voice-dock.js?v=89"></script>
+<script src="aether-pro-ux.js?v=89"></script>
+<script src="aether-global-boot.js?v=89"></script>
 <script>
 (() => {
   const S = window.AetherSuite;
+  const MT = window.AetherMusicTools;
   const engine = new S.AetherConcertEngine();
   engine.wasmBridge = new S.AetherWasmSynthBridge(engine);
 
@@ -281,6 +304,9 @@
     boxMode: !!savedUi.boxMode,
     drawVel: savedUi.drawVel,
     startBeat: savedUi.startBeat || 0, // Ableton Start Line!
+    foldScale: false,
+    showGhosts: true,
+    stampMode: 'single',
     notes: [],
     selectedSet: new Set(), // Multi-note selection!
     melodies: [],
@@ -945,6 +971,62 @@
   }
   document.getElementById('btnDupNotes').addEventListener('click', duplicateMelodyNotes);
   document.getElementById('btnLoopMel').addEventListener('click', loopMelodyTimes2);
+
+  // PRO PIANO ROLL MUSICAL TRANSFORMS + SCALE FOLD + GHOST TRACKS + CHORD STAMP!
+  function applyNoteTransform(label, fn) {
+    if (!MT) return;
+    const hasSel = state.selectedSet.size > 0;
+    const target = hasSel ? Array.from(state.selectedSet) : state.notes;
+    if (!target.length) return;
+    const out = fn(target);
+    if (hasSel) {
+      const keep = state.notes.filter((n) => !state.selectedSet.has(n));
+      state.notes = keep.concat(out);
+      state.selectedSet.clear();
+      out.forEach((n) => state.selectedSet.add(n));
+    } else {
+      state.notes = out;
+    }
+    updateSelBadge();
+    pushMelUndo(label);
+    document.getElementById('setupBadge').textContent = `✨ ${label.toUpperCase()} (⌘Z UNDO)`;
+  }
+  document.getElementById('btnFoldScale').addEventListener('click', (e) => {
+    state.foldScale = !state.foldScale;
+    e.target.classList.toggle('active', state.foldScale);
+    e.target.textContent = state.foldScale ? '🔒 Scale Fold: ON' : '🔒 Fold Scale';
+  });
+  document.getElementById('btnGhostTracks').addEventListener('click', (e) => {
+    state.showGhosts = !state.showGhosts;
+    e.target.classList.toggle('active', state.showGhosts);
+    e.target.textContent = state.showGhosts ? '👻 Ghosts: ON' : '👻 Ghosts: OFF';
+  });
+  document.getElementById('selStampMode').addEventListener('change', (e) => {
+    state.stampMode = e.target.value || 'single';
+    document.getElementById('setupBadge').textContent = state.stampMode === 'single' ? 'DRAW: SINGLE NOTE' : `CHORD STAMP: ${state.stampMode.toUpperCase()}`;
+  });
+  document.getElementById('btnOctUpNotes').addEventListener('click', () => applyNoteTransform('Transpose +12', (ns) => MT.transposeNotes(ns, 12)));
+  document.getElementById('btnOctDnNotes').addEventListener('click', () => applyNoteTransform('Transpose -12', (ns) => MT.transposeNotes(ns, -12)));
+  document.getElementById('btnSnapScale').addEventListener('click', () => applyNoteTransform('Snap to Scale', (ns) => MT.snapNotesToScale(ns, state.rootKey, state.scale)));
+  document.getElementById('btnStrumNotes').addEventListener('click', () => applyNoteTransform('Strum Chords', (ns) => MT.strumNotes(ns, 0.06)));
+  document.getElementById('btnArpNotes').addEventListener('click', () => applyNoteTransform('Arpeggiate Chords', (ns) => MT.arpeggiateChords(ns, Math.max(0.25, state.snap * 0.5), 'updown')));
+  document.getElementById('btnRevNotes').addEventListener('click', () => applyNoteTransform('Reverse Melody', (ns) => MT.reverseNotes(ns)));
+  document.getElementById('btnInvertNotes').addEventListener('click', () => applyNoteTransform('Invert Melody', (ns) => MT.invertNotes(ns, state.rootKey, state.scale)));
+  document.getElementById('btnDblTime').addEventListener('click', () => applyNoteTransform('Double-Time 2×', (ns) => MT.scaleTimeNotes(ns, 0.5)));
+  document.getElementById('btnHalfTime').addEventListener('click', () => applyNoteTransform('Half-Time 0.5×', (ns) => MT.scaleTimeNotes(ns, 2.0)));
+  document.getElementById('btnGenRiff').addEventListener('click', () => {
+    if (!MT) return;
+    const vibes = Object.keys(MT.VIBE_PRESETS);
+    const pick = vibes[Math.floor(Math.random() * vibes.length)];
+    const iid = registerInstInMap(state.activeInst);
+    const generated = MT.generateMelodyOrArp(pick, state.rootKey, state.scale, state.bars).map((n) => ({
+      ...n, _tr: state.compTrackUid, instId: iid, instCol: state.activeInst.col, instName: state.activeInst.name,
+    }));
+    state.notes = generated;
+    state.selectedSet.clear(); updateSelBadge();
+    pushMelUndo(`Generate Riff (${MT.VIBE_PRESETS[pick].name})`);
+    document.getElementById('setupBadge').textContent = `🎵 GENERATED ${MT.VIBE_PRESETS[pick].name.toUpperCase()} RIFF (⌘Z UNDO)`;
+  });
   function deleteSelectedNotes() {
     if (!state.selectedSet.size) return;
     state.notes = state.notes.filter((n) => !state.selectedSet.has(n));
@@ -1011,11 +1093,22 @@
     syncPrScrollbars();
   }, { passive: false });
 
+  function getRollPitches() {
+    if (state.foldScale && MT?.getVisiblePitches) {
+      return MT.getVisiblePitches(state.prLowMidi, state.prHighMidi, state.rootKey, state.scale, true);
+    }
+    const out = [];
+    for (let m = state.prLowMidi; m <= state.prHighMidi; m++) out.push(m);
+    return out;
+  }
+
   function prCoords(ev) {
     const r = prC.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
     const beat = state.viewStartBeat + ((x - KEY_W) / Math.max(1, r.width - KEY_W)) * state.viewBeats;
     const gridH = Math.max(1, r.height - RULER_H);
-    const midi = state.prHighMidi - Math.floor(((y - RULER_H) / gridH) * (state.prHighMidi - state.prLowMidi + 1));
+    const pitches = getRollPitches();
+    const rowIdx = Math.max(0, Math.min(pitches.length - 1, Math.floor(((y - RULER_H) / gridH) * pitches.length)));
+    const midi = pitches[pitches.length - 1 - rowIdx];
     return { x, y, beat, midi, r };
   }
 
@@ -1069,13 +1162,24 @@
     } else {
       const b = Math.max(0, Math.floor(c.beat / state.snap) * state.snap);
       const iid = registerInstInMap(state.activeInst);
-      const nn = {
-        b, d: Math.max(0.25, state.snap), n: Math.max(12, Math.min(108, c.midi)), vel: state.drawVel,
-        _tr: state.compTrackUid, instId: iid, instCol: state.activeInst.col, instName: state.activeInst.name,
-      };
-      state.notes.push(nn); state.selectedSet.clear(); state.selectedSet.add(nn); updateSelBadge();
-      dragMode = 'resize'; dragNote = nn;
-      await engine.ensureReady(); engine.triggerInstrument(state.activeInst, nn.n, nn.vel, 0.45);
+      const chordPitches = (state.stampMode && state.stampMode !== 'single' && MT?.buildStampChord)
+        ? MT.buildStampChord(c.midi, state.stampMode, state.rootKey, state.scale)
+        : [Math.max(12, Math.min(108, c.midi))];
+      state.selectedSet.clear();
+      const created = [];
+      for (const pitch of chordPitches) {
+        const nn = {
+          b, d: Math.max(0.25, state.snap), n: Math.max(12, Math.min(108, pitch)), vel: state.drawVel,
+          _tr: state.compTrackUid, instId: iid, instCol: state.activeInst.col, instName: state.activeInst.name,
+        };
+        state.notes.push(nn);
+        state.selectedSet.add(nn);
+        created.push(nn);
+      }
+      updateSelBadge();
+      dragMode = 'resize'; dragNote = created[0];
+      await engine.ensureReady();
+      created.forEach((nn, i) => engine.triggerInstrument(state.activeInst, nn.n, nn.vel, 0.55, engine.ac.currentTime + i * 0.018));
     }
   });
 
@@ -1101,7 +1205,12 @@
         sn.ref.n = Math.max(12, Math.min(108, sn.n + dm));
       }
     } else if (dragMode === 'resize' && dragNote) {
-      dragNote.d = Math.max(0.12, Math.round((c.beat - dragNote.b) / state.snap) * state.snap);
+      const nextD = Math.max(0.12, Math.round((c.beat - dragNote.b) / state.snap) * state.snap);
+      if (state.selectedSet.size > 1 && state.selectedSet.has(dragNote)) {
+        for (const sn of state.selectedSet) sn.d = nextD;
+      } else {
+        dragNote.d = nextD;
+      }
     } else if (dragMode === 'marquee' && marquee) {
       marquee.x1 = c.x; marquee.y1 = c.y; marquee.b1 = c.beat; marquee.m1 = c.midi;
       const bMin = Math.min(marquee.b0, marquee.b1), bMax = Math.max(marquee.b0, marquee.b1);
@@ -1318,15 +1427,18 @@
     const scSet = new Set((S.SCALES[state.scale] || S.SCALES.minor).iv.map((v) => (state.rootKey + v) % 12));
     const trColMap = new Map((state.compProject?.tracks || []).map((t) => [t.uid, t.col]));
 
-    // 1. Piano Roll + Draggable Ableton Start Ruler (2D Scrollable & Zoomable!)
+    // 1. Piano Roll + Draggable Ableton Start Ruler (2D Scrollable, Zoomable, Scale-Foldable & Ghost-Track Enabled!)
     const pw = prC.width, ph = prC.height, gridH = Math.max(10, ph - rhTop);
-    const span = state.prHighMidi - state.prLowMidi + 1, rh = gridH / span;
+    const pitches = getRollPitches();
+    const pitchRowMap = new Map();
+    pitches.forEach((m, idx) => pitchRowMap.set(m, pitches.length - 1 - idx));
+    const rh = gridH / Math.max(1, pitches.length);
     pctx.fillStyle = '#060911'; pctx.fillRect(0, 0, pw, ph);
 
     // Top Ruler Bar
     pctx.fillStyle = '#0e1424'; pctx.fillRect(0, 0, pw, rhTop);
     pctx.fillStyle = '#94a3b8'; pctx.font = `bold ${Math.round(8.5 * dpr)}px ui-monospace,monospace`;
-    pctx.fillText('START', 4 * dpr, rhTop * 0.68);
+    pctx.fillText(state.foldScale ? 'FOLD' : 'START', 4 * dpr, rhTop * 0.68);
     for (let bar = 0; bar < state.bars; bar++) {
       const bx = b2x(bar * 4, pw);
       if (bx < kw - 40 || bx > pw + 20) continue;
@@ -1334,19 +1446,20 @@
       pctx.fillStyle = '#cbd5e1'; pctx.fillText(`BAR ${bar + 1}`, bx + 4 * dpr, rhTop * 0.68);
     }
 
-    // Pitch rows
-    for (let m = state.prLowMidi; m <= state.prHighMidi; m++) {
-      const row = state.prHighMidi - m, y = rhTop + row * rh, pc = m % 12, inSc = scSet.has(pc);
-      pctx.fillStyle = IS_B[pc] ? '#090d17' : inSc ? '#10192e' : '#0b0f1b';
+    // Pitch rows (supports both Chromatic & Ableton Scale-Fold!)
+    for (let pi = 0; pi < pitches.length; pi++) {
+      const m = pitches[pi];
+      const row = pitches.length - 1 - pi, y = rhTop + row * rh, pc = m % 12, inSc = scSet.has(pc);
+      pctx.fillStyle = pc === state.rootKey ? '#18243d' : (IS_B[pc] ? '#090d17' : inSc ? '#10192e' : '#0b0f1b');
       pctx.fillRect(kw, y, pw - kw, rh);
-      pctx.strokeStyle = pc === 0 ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.035)';
+      pctx.strokeStyle = pc === state.rootKey ? 'rgba(251,191,36,0.28)' : (pc === 0 ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.035)');
       pctx.beginPath(); pctx.moveTo(kw, y + rh); pctx.lineTo(pw, y + rh); pctx.stroke();
-      pctx.fillStyle = IS_B[pc] ? '#141a2b' : (inSc ? '#e2e8f0' : '#94a3b8');
+      pctx.fillStyle = pc === state.rootKey ? '#fde68a' : (IS_B[pc] ? '#141a2b' : (inSc ? '#e2e8f0' : '#94a3b8'));
       pctx.fillRect(0, y, kw - 2, Math.max(1, rh - 0.5));
-      if (pc === 0 || pc === state.rootKey) {
-        pctx.fillStyle = pc === state.rootKey ? '#b45309' : '#0f172a';
-        pctx.font = `bold ${Math.max(7, Math.round(rh * 0.72))}px ui-monospace,monospace`;
-        pctx.fillText(S.midiToName(m), 3 * dpr, y + rh * 0.8);
+      if (state.foldScale || pc === 0 || pc === state.rootKey) {
+        pctx.fillStyle = pc === state.rootKey ? '#92400e' : (IS_B[pc] ? '#cbd5e1' : '#0f172a');
+        pctx.font = `bold ${Math.max(7, Math.min(11 * dpr, Math.round(rh * 0.7)))}px ui-monospace,monospace`;
+        pctx.fillText(S.midiToName(m), 3 * dpr, y + rh * 0.78);
       }
     }
     const bStart = Math.max(0, Math.floor(vsb / state.snap) * state.snap);
@@ -1359,12 +1472,36 @@
       pctx.beginPath(); pctx.moveTo(x, rhTop); pctx.lineTo(x, ph); pctx.stroke();
     }
 
+    // Ghost Notes from OTHER tracks in the active Composition!
+    if (state.showGhosts && state.compProject && Array.isArray(state.compProject.tracks) && !state.compAllMode) {
+      for (const gtr of state.compProject.tracks) {
+        if (gtr.uid === state.compTrackUid || !Array.isArray(gtr.notes)) continue;
+        for (const gn of gtr.notes) {
+          const gr = pitchRowMap.get(Math.round(gn.n));
+          if (gr === undefined) continue;
+          if (gn.b + gn.d < vsb || gn.b > vsb + vb) continue;
+          const gx = b2x(gn.b, pw), gw = Math.max(5, (gn.d / vb) * (pw - kw));
+          const gy = rhTop + gr * rh;
+          pctx.save();
+          pctx.fillStyle = gtr.col || '#94a3b8';
+          pctx.globalAlpha = 0.16;
+          pctx.fillRect(gx, gy + 1, gw, Math.max(3, rh - 2));
+          pctx.strokeStyle = gtr.col || '#94a3b8';
+          pctx.globalAlpha = 0.34;
+          pctx.setLineDash([3 * dpr, 2 * dpr]);
+          pctx.strokeRect(gx, gy + 1, gw, Math.max(3, rh - 2));
+          pctx.restore();
+        }
+      }
+    }
+
     // Notes
     for (const n of state.notes) {
-      if (n.n < state.prLowMidi || n.n > state.prHighMidi) continue;
+      const nRow = pitchRowMap.get(Math.round(n.n));
+      if (nRow === undefined) continue;
       if (n.b + n.d < vsb || n.b > vsb + vb) continue;
       const x = b2x(n.b, pw), nw = Math.max(6, (n.d / vb) * (pw - kw));
-      const y = rhTop + (state.prHighMidi - n.n) * rh, vn = n.vel / 127;
+      const y = rhTop + nRow * rh, vn = n.vel / 127;
       const isSel = state.selectedSet.has(n);
       const col = (state.compAllMode && n._tr && trColMap.get(n._tr)) || n.instCol || state.activeInst.col || '#38bdf8';
       pctx.fillStyle = isSel ? '#fef08a' : col;
