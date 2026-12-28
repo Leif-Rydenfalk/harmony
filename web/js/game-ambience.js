@@ -146,6 +146,19 @@ const genMelt = (L, R, sr, n) => {
   });
 };
 
+// Boiling lava hiss & crackling steam bed (thermal micro-pops + scalding mist hiss)
+const genSteam = (L, R, sr, n) => {
+  [L, R].forEach(o => {
+    const p = makePink(), hi = makeLow(4200, sr), mid = makeLow(920, sr), d1 = makeDrift(0.9, sr), d2 = makeDrift(0.18, sr);
+    for (let i = 0; i < n; i++) {
+      const w = p();
+      const hiss = (hi(w) - mid(w)) * (0.48 + 0.34 * d1() + 0.18 * d2());
+      const crackle = Math.random() < 0.0038 ? (Math.random() * 2 - 1) * (0.35 + Math.random() * 0.45) : 0;
+      o[i] = hiss + crackle * 0.42;
+    }
+  });
+};
+
 // Open sky / shaft wind
 const genWind = (L, R, sr, n) => {
   const d = makeDrift(3.2, sr);
@@ -334,6 +347,7 @@ export const AMBIENCE_RECIPES = {
   lap: () => [buildLoop(23, genLap, 24000), 24000],
   rush: () => [buildLoop(11, genRush, 24000), 24000],
   melt: () => [buildLoop(13, genMelt, 24000), 24000],
+  steam: () => [buildLoop(11, genSteam, 24000), 24000],
   wind: () => [buildLoop(17, genWind, 24000), 24000],
   works: () => [buildLoop(12, genWorks, 24000), 24000],
   dream: () => [buildLoop(16, genDream, 24000), 24000],
@@ -521,8 +535,8 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     if (want) set(want);
   }).catch(() => {});
 
-  // --- Simple looped beds: pool water lapping, lava melt, distant works, and liminal Dream harmonic bed
-  for (const k of ['lap', 'melt', 'works', 'dream']) {
+  // --- Simple looped beds: pool water lapping, lava melt, boiling steam hiss, distant works, and liminal Dream bed
+  for (const k of ['lap', 'melt', 'steam', 'works', 'dream']) {
     make(k).then(b => {
       if (disposed) return;
       const s = ctx.createBufferSource(), g = ctx.createGain();
@@ -564,7 +578,7 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     if (want) set(want);
   }).catch(() => {});
 
-  // --- Hydro-tube Slide water-rush (0..18 m/s) + closed-pipe cavity resonance + waterfall outfall ('fall')
+  // --- Hydro-tube Slide water-rush (0..18 m/s) + Doppler acceleration shift + banking stereo pan + closed-pipe resonance
   let slideRig = null;
   make('rush').then(b => {
     if (disposed) return;
@@ -579,7 +593,6 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     lp.Q.value = 0.72;
     const wg = ctx.createGain();
     wg.gain.value = 0;
-    s.connect(lp); lp.connect(wg); wg.connect(ambIn);
 
     const p1 = ctx.createBiquadFilter();
     p1.type = 'bandpass';
@@ -591,12 +604,22 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     p2.Q.value = 4.2;
     const pg = ctx.createGain();
     pg.gain.value = 0;
+
+    const slidePan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    const slideOut = slidePan || ambIn;
+    if (slidePan) {
+      slidePan.pan.value = 0;
+      slidePan.connect(ambIn);
+      ownedNodes.push(slidePan);
+    }
+
+    s.connect(lp); lp.connect(wg); wg.connect(slideOut);
     s.connect(p1); p1.connect(pg);
     s.connect(p2); p2.connect(pg);
-    pg.connect(ambIn);
+    pg.connect(slideOut);
 
     s.start(0, Math.random() * (b.duration || 1));
-    slideRig = { s, lp, wg, p1, p2, pg, rate: 0.72, cut: 500, wv: 0, f1: 165, f2: 350, pv: 0 };
+    slideRig = { s, lp, wg, p1, p2, pg, panNode: slidePan, pan: 0, rate: 0.72, cut: 500, wv: 0, f1: 165, f2: 350, pv: 0 };
 
     const fs = ctx.createBufferSource();
     fs.buffer = b;
@@ -650,30 +673,57 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     };
   };
 
-  // --- Echoing pool water drips: Minnaert bubble chirp rising gently into the room reverb
-  const drip = wet => {
+  // Helper: listener-relative stereo pan & air-absorption cutoff for localized environmental events
+  function eventSpatial(targetPos, s) {
+    let pan = Math.random() * 1.6 - 0.8;
+    let lpCut = 2600 + Math.random() * 3400;
+    const lis = s?.listenerPos;
+    const right = s?.listenerRight || s?.right;
+    if (Array.isArray(targetPos) && targetPos.length >= 3 && Array.isArray(lis) && lis.length >= 3) {
+      const dx = targetPos[0] - lis[0];
+      const dy = targetPos[1] - lis[1];
+      const dz = targetPos[2] - lis[2];
+      const dist = Math.hypot(dx, dy, dz);
+      if (Array.isArray(right) && dist > 0.2) {
+        const rx = Number(right[0]) || 0;
+        const rz = Number(right.length >= 3 ? right[2] : right[1]) || 0;
+        const rl = Math.hypot(rx, rz) || 1;
+        const side = (dx * (rx / rl) + dz * (rz / rl)) / Math.max(0.5, Math.hypot(dx, dz));
+        pan = clamp(side * 0.82 + (Math.random() - 0.5) * 0.25, -0.9, 0.9);
+      }
+      lpCut = clamp(1200 + 6200 * Math.exp(-dist / 16), 1100, 7400);
+    }
+    return { pan, lpCut };
+  }
+
+  // --- Echoing pool water drips: Minnaert bubble chirp with 3D stereo pan & air absorption into room reverb
+  const drip = (wet, s) => {
     if (disposed) return;
     const t = Math.max(0, ctx.currentTime || 0) + 0.02;
-    const o = ctx.createOscillator(), g = ctx.createGain();
+    const o = ctx.createOscillator(), g = ctx.createGain(), lp = ctx.createBiquadFilter();
     const f = 430 + Math.random() * 440;
     const d = 0.024 + Math.random() * 0.028;
     const v = clamp((0.015 + Math.random() * 0.026) * (0.35 + 0.65 * wet), 0.004, 0.05);
+    const sp = eventSpatial(s?.waterPos, s);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(sp.lpCut, t);
     o.type = 'sine';
     o.frequency.setValueAtTime(f, t);
     o.frequency.exponentialRampToValueAtTime(f * (1.34 + Math.random() * 0.18), t + d * 3);
     g.gain.setValueAtTime(0, t);
     g.gain.linearRampToValueAtTime(v, t + 0.003);
     g.gain.setTargetAtTime(0, t + 0.004, d);
-    const nodes = [o, g];
+    const nodes = [o, lp, g];
     let tail = g;
     if (ctx.createStereoPanner) {
       const p = ctx.createStereoPanner();
-      p.pan.value = Math.random() * 1.6 - 0.8;
+      p.pan.value = sp.pan;
       g.connect(p);
       tail = p;
       nodes.push(p);
     }
-    o.connect(g);
+    o.connect(lp);
+    lp.connect(g);
     tail.connect(room);
     o.start(t);
     o.stop(t + 0.45);
@@ -682,8 +732,46 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     };
   };
 
+  // --- Boiling lava magma pop & hiss micro-event ---
+  const lavaPop = (lava, s) => {
+    if (disposed) return;
+    const t = Math.max(0, ctx.currentTime || 0) + 0.02;
+    const o = ctx.createOscillator(), g = ctx.createGain(), lp = ctx.createBiquadFilter();
+    const f = 72 + Math.random() * 58;
+    const sp = eventSpatial(s?.lavaPos, s);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(Math.min(sp.lpCut, 1800), t);
+    o.type = 'sine';
+    o.frequency.setValueAtTime(f, t);
+    o.frequency.exponentialRampToValueAtTime(f * (1.55 + Math.random() * 0.35), t + 0.055);
+    const peak = clamp((0.024 + Math.random() * 0.032) * lava, 0.006, 0.065);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(peak, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.085);
+    g.gain.linearRampToValueAtTime(0, t + 0.095);
+    const nodes = [o, lp, g];
+    let tail = g;
+    if (ctx.createStereoPanner) {
+      const p = ctx.createStereoPanner();
+      p.pan.value = sp.pan;
+      g.connect(p);
+      tail = p;
+      nodes.push(p);
+    }
+    o.connect(lp);
+    lp.connect(g);
+    tail.connect(room);
+    o.start(t);
+    o.stop(t + 0.14);
+    o.onended = () => {
+      for (const n of nodes) { try { n.disconnect(); } catch {} }
+    };
+  };
+
   let nextDrip = (ctx.currentTime || 0) + 4;
+  let nextLavaPop = (ctx.currentTime || 0) + 2.5;
   let wasSliding = false, ridePitch = 1, rideTone = 1;
+  let prevSlideSpeed = 0, prevSlideAt = 0;
 
   function set(s) {
     if (disposed || !s || typeof s !== 'object') return;
@@ -693,6 +781,14 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     const sliding = rawSpeed > 0.02;
     const sp = clamp(rawSpeed / 14);
     const spHi = clamp(rawSpeed / 14, 0, 1.30);
+    const now = ctx.currentTime || 0;
+    const dtSlide = Math.max(0.05, now - prevSlideAt);
+    const slideAccel = sliding && wasSliding ? clamp((rawSpeed - prevSlideSpeed) / dtSlide, -18, 18) : 0;
+    prevSlideSpeed = rawSpeed;
+    prevSlideAt = now;
+    // Doppler speed/acceleration modulation: pitch lifts smoothly when accelerating down drops
+    const doppler = clamp(slideAccel * 0.011 + (spHi - 0.5) * 0.05, -0.14, 0.18);
+    const slideBank = clamp(Number(s.slideBank ?? s.turnRate ?? 0), -1, 1);
 
     if (sliding && !wasSliding) {
       ridePitch = 0.96 + Math.random() * 0.08;
@@ -734,25 +830,31 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     const darkness = clamp(Math.max((dark - 0.35) / 0.65, nightmare * 0.65)) * (1 - lit * 0.85) * (1 - 0.85 * w);
     const quiet = sliding ? 1 - 0.78 * Math.min(1, 0.25 + sp * 0.95) : 1;
 
-    // 1) Hydro-tube slide rig
+    // 1) Hydro-tube slide rig with Doppler speed/acceleration modulation & banking stereo pan
     if (slideRig) {
       if (sliding) {
-        const rate = (0.68 + 0.68 * spHi) * ridePitch;
-        const cut = clamp((340 + 1900 * Math.pow(sp, 1.15)) * (0.84 + 0.16 * open) * (1 + 0.14 * ice), 260, 2900);
+        const rate = clamp((0.68 + 0.68 * spHi) * ridePitch * (1 + doppler), 0.5, 2.2);
+        const cut = clamp((340 + 1900 * Math.pow(sp, 1.15)) * (0.84 + 0.16 * open) * (1 + 0.14 * ice) * (1 + doppler * 0.55), 260, 3200);
         const wGain = (0.05 + 0.44 * Math.pow(sp, 0.82)) * (1 - 0.12 * ice);
         const pGain = (0.06 + 0.36 * Math.pow(sp, 0.90)) * closed * (1 - 0.25 * ice);
-        const f1 = (150 + 54 * sp) * rideTone;
-        const f2 = (315 + 118 * sp) * rideTone;
+        const f1 = clamp((150 + 54 * sp) * rideTone * (1 + doppler * 0.65), 110, 380);
+        const f2 = clamp((315 + 118 * sp) * rideTone * (1 + doppler * 0.65), 220, 740);
 
-        slideRig.rate = glide(slideRig.s.playbackRate, slideRig.rate, rate, 0.14, 0.005);
-        slideRig.cut = glide(slideRig.lp.frequency, slideRig.cut, cut, 0.13, 6);
+        slideRig.rate = glide(slideRig.s.playbackRate, slideRig.rate, rate, 0.12, 0.005);
+        slideRig.cut = glide(slideRig.lp.frequency, slideRig.cut, cut, 0.12, 6);
         slideRig.wv = glide(slideRig.wg.gain, slideRig.wv, wGain, 0.14, 0.002);
-        slideRig.f1 = glide(slideRig.p1.frequency, slideRig.f1, f1, 0.15, 2);
-        slideRig.f2 = glide(slideRig.p2.frequency, slideRig.f2, f2, 0.15, 4);
+        slideRig.f1 = glide(slideRig.p1.frequency, slideRig.f1, f1, 0.13, 2);
+        slideRig.f2 = glide(slideRig.p2.frequency, slideRig.f2, f2, 0.13, 4);
         slideRig.pv = glide(slideRig.pg.gain, slideRig.pv, pGain, 0.15, 0.002);
+        if (slideRig.panNode) {
+          slideRig.pan = glide(slideRig.panNode.pan, slideRig.pan, slideBank * 0.45, 0.14, 0.01);
+        }
       } else {
         slideRig.wv = glide(slideRig.wg.gain, slideRig.wv, 0, 0.17, 0.001);
         slideRig.pv = glide(slideRig.pg.gain, slideRig.pv, 0, 0.15, 0.001);
+        if (slideRig.panNode) {
+          slideRig.pan = glide(slideRig.panNode.pan, slideRig.pan, 0, 0.20, 0.01);
+        }
       }
     }
     if (slideWind) {
@@ -785,15 +887,16 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     const pressLevel = (0.055 * darkness + 0.042 * nightmare) * (0.72 + 0.28 * big) * quiet;
     to('pressure', clamp(pressLevel, 0, 0.14), 2.0);
 
-    // 3) Pool water, outfall, lava, outdoor wind, works machinery
+    // 3) Pool water, outfall, lava, boiling steam hiss, outdoor wind, works machinery
+    const steamBoost = clamp(Math.max(clamp(s.steam), lava * (0.55 + wet * 0.45)));
     to('lap', 0.32 * Math.pow(wet, 0.85) * (1 - 0.18 * darkness) * (1 - submerged * 0.65) * quiet, 1.4);
     to('fall', 0.19 * fall * quiet, 0.65);
     to('melt', 0.48 * lava * quiet, 1.8);
+    to('steam', 0.24 * steamBoost * (1 - submerged * 0.75) * quiet, 1.2);
     to('wind', 0.62 * w * (sliding ? 0.55 : 1), 1.4);
     to('works', 0.44 * works * (1 - 0.55 * darkness) * quiet, 2.2);
 
     // 4) Occasional distant sounds in deep dark / Nightmare spaces
-    const now = ctx.currentTime || 0;
     const deep = Math.max(dark, nightmare * 0.8) * (0.35 + 0.65 * big);
     if (deep > 0.35 && !sliding && !boss && now > hour) {
       hour = now + (22 + Math.random() * 44) / (0.5 + deep * 0.75 + nightmare * 0.35);
@@ -803,7 +906,13 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     // 5) Echoing pool drips into room reverb (muted when submerged or sliding)
     if (wet > 0.08 && !sliding && submerged < 0.5 && now > nextDrip) {
       nextDrip = now + (4.2 + Math.random() * 13) / (0.4 + 0.6 * wet);
-      drip(wet);
+      drip(wet, s);
+    }
+
+    // 6) Boiling lava magma bubbles & thermal hiss pops
+    if (lava > 0.18 && !sliding && submerged < 0.5 && now > nextLavaPop) {
+      nextLavaPop = now + (1.4 + Math.random() * 3.8) / (0.45 + 0.55 * lava);
+      lavaPop(lava, s);
     }
   }
 

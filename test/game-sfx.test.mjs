@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createGameSfx,
   createMasterCeiling,
+  computeSpatialFromListener,
   SFX_CATALOG,
   makeCeilingCurve,
   makeSaturatorCurve,
@@ -208,7 +209,7 @@ test('DSP curves & procedural noise generators produce clean, bounded, finite au
   }
 });
 
-test('all 60+ Harmony game SFX cues synthesize cleanly with Safari-safe AudioParams and auto-cleanup', () => {
+test('all 90+ Harmony game SFX cues synthesize cleanly with Safari-safe AudioParams and auto-cleanup', () => {
   const ctx = createMockAudioContext('running', 48000);
   const ceiling = createMasterCeiling(ctx);
   ceiling.output.connect(ctx.destination);
@@ -217,13 +218,16 @@ test('all 60+ Harmony game SFX cues synthesize cleanly with Safari-safe AudioPar
 
   const sfx = createGameSfx(ctx, roomIn, ceiling.input, { maxVoices: 24, seed: 42 });
   const names = sfx.listSounds();
-  assert.ok(names.length >= 60, `expected >= 60 cues, got ${names.length}`);
+  assert.ok(names.length >= 90, `expected >= 90 cues, got ${names.length}`);
+  for (const required of ['lava_hiss', 'steam_burst', 'ricochet', 'bullet_water', 'dash', 'portal_hum', 'ability_unlock']) {
+    assert.ok(names.includes(required), `missing new 0.4.0 cue: ${required}`);
+  }
 
   // Exercise every cue both center-panned and spatially panned + distance low-passed
   for (const name of names) {
     const ok1 = sfx.play(name, 0.85);
     assert.equal(ok1, true, `cue '${name}' failed to play`);
-    ctx.advance(0.15);
+    ctx.advance(0.25);
     const ok2 = sfx.play(name, 0.55, [-0.45, 2200]);
     assert.equal(ok2, true, `spatial cue '${name}' failed to play`);
     ctx.advance(3.5);
@@ -233,6 +237,34 @@ test('all 60+ Harmony game SFX cues synthesize cleanly with Safari-safe AudioPar
 
   sfx.dispose();
   ceiling.dispose();
+});
+
+test('3D stereo panning & distance air-absorption compute accurate left/right pan and HF rolloff', () => {
+  // Listener at origin facing +Z, right vector is [+1, 0] in XZ
+  const nearRight = computeSpatialFromListener([8, 0, 0], [0, 0, 0], [1, 0]);
+  const nearLeft = computeSpatialFromListener([-8, 0, 0], [0, 0, 0], [1, 0]);
+  const farCenter = computeSpatialFromListener([0, 0, 36], [0, 0, 0], [1, 0]);
+  const closeCenter = computeSpatialFromListener([0, 0, 2], [0, 0, 0], [1, 0]);
+
+  assert.ok(nearRight.pan > 0.6, `expected right pan > 0.6, got ${nearRight.pan}`);
+  assert.ok(nearLeft.pan < -0.6, `expected left pan < -0.6, got ${nearLeft.pan}`);
+  assert.ok(Math.abs(farCenter.pan) < 0.05, `expected centered pan, got ${farCenter.pan}`);
+  assert.ok(farCenter.lp < closeCenter.lp * 0.5, `expected distance air-absorption rolloff: far=${farCenter.lp} vs close=${closeCenter.lp}`);
+  assert.ok(farCenter.gain < closeCenter.gain, `expected distance gain rolloff: far=${farCenter.gain} vs close=${closeCenter.gain}`);
+
+  // Live 3D listener positioning inside createGameSfx
+  const ctx = createMockAudioContext('running', 48000);
+  const sfx = createGameSfx(ctx, ctx.destination, null, { seed: 12 });
+  sfx.setListener([0, 1.5, 0], [1, 0]);
+  assert.equal(sfx.play('ricochet', 0.9, [10, 1.5, 2]), true);
+  ctx.advance(0.1);
+  assert.equal(sfx.play('roar', 0.95, { pos: [-14, 2, 6], maxDist: 60 }), true);
+  // Out of range should gracefully skip playback
+  assert.equal(sfx.play('step', 0.8, [120, 0, 120]), false);
+  ctx.advance(4);
+  ctx.flushEnded();
+  assert.equal(sfx.getActiveVoices(), 0);
+  sfx.dispose();
 });
 
 test('strict voice limiting & priority stealing prevent overload on mobile/iPad Safari', () => {
@@ -293,13 +325,14 @@ test('graceful fallback when AudioContext is suspended/locked/null and NaN/extre
   sfx.dispose();
 });
 
-test('all 11 Harmony ambience procedural DSP recipes render clean, bounded stereo loops/IRs', () => {
+test('all 12 Harmony ambience procedural DSP recipes render clean, bounded stereo loops/IRs', () => {
   const recipes = [
     ['ir', [1.2, 22050]],
     ['air', []],
     ['lap', []],
     ['rush', []],
     ['melt', []],
+    ['steam', []],
     ['wind', []],
     ['works', []],
     ['dream', []],
@@ -347,11 +380,18 @@ test('createGameAmbience drives Dream, Nightmare, Underwater, and Hydro-Slide st
   // 2. Underwater submerged
   amb.set({ water: 1.0, slide: 0, lit: 0.7, dark: 0.3, big: 0.5, wind: 0, submerged: true });
 
-  // 3. Closed-pipe water slide at 12 m/s
-  amb.set({ water: 0.8, slide: 12, open: false, lit: 0.5, dark: 0.2, ice: 0, big: 0.2, wind: 0, submerged: false });
+  // 3. Closed-pipe water slide accelerating from 8 m/s -> 15 m/s (Doppler pitch lift + banking stereo pan)
+  amb.set({ water: 0.8, slide: 8, slideBank: -0.4, open: false, lit: 0.5, dark: 0.2, ice: 0, big: 0.2, wind: 0, submerged: false });
+  ctx.advance(0.25);
+  amb.set({ water: 0.8, slide: 15, slideBank: 0.6, open: false, lit: 0.5, dark: 0.2, ice: 0, big: 0.2, wind: 0, submerged: false });
 
-  // 4. Open-trough fast ice slide at 16 m/s
+  // 4. Open-trough fast ice slide at 16 m/s + boiling lava/steam chamber with localized 3D listener
   amb.set({ water: 0.5, slide: 16, open: true, lit: 0.8, dark: 0.1, ice: 1, big: 0.8, wind: 0.6 });
+  ctx.advance(6);
+  amb.set({
+    water: 0.4, lava: 0.9, steam: 0.8, slide: 0, lit: 0.5, dark: 0.3, big: 0.6,
+    listenerPos: [0, 1.5, 0], listenerRight: [1, 0], lavaPos: [6, 0, 2], waterPos: [-5, 0, 4],
+  });
 
   // 5. Deep Nightmare darkness
   ctx.advance(60);

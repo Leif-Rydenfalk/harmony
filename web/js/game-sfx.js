@@ -107,10 +107,11 @@ const PRIORITY = {
   gun0: 3, gun1: 3, gun2: 3, gun3: 3, melee: 3, axe_swing: 3, melee_hit: 3,
   hit: 3, crit: 3, hurt: 3, mdie: 3, splash: 3, slide_enter: 3, slide_exit: 3,
   submerge: 3, emerge: 3, grenade_pin: 3, grenade_bounce: 3, reload: 3,
-  relic: 3, upgrade: 3, lvl: 3, growl: 3,
-  jump: 2, double_jump: 2, land: 2, crouch_slide: 2, mantle: 2, climb: 2, air_kick: 2,
+  relic: 3, upgrade: 3, ability_unlock: 3, lvl: 3, growl: 3,
+  jump: 2, double_jump: 2, land: 2, crouch_slide: 2, mantle: 2, climb: 2, air_kick: 2, dash: 2,
   creak: 2, door: 2, locked: 2, lever: 2, chest: 2, chip: 2, buy: 2, clunk: 2,
   gold: 2, emerald: 2, ammo: 2, armor: 2, heal: 2, item: 2,
+  ricochet: 2, bullet_water: 2, lava_hiss: 2, steam_burst: 2, portal_hum: 2,
   key: 2, keyup: 2, no: 2, empty: 2, empty_click: 2, raise: 2, sizzle: 2, saw: 2, beat: 2, pant: 2,
   st_tile: 1, st_wet: 1, st_metal: 1, st_carpet: 1, st_stone: 1, st_wood: 1, st_grass: 1,
   step: 1, wade: 1, drip: 1, tube: 1, wind: 1, tick: 1, puff: 1, hstep: 1, hbreath: 1,
@@ -122,9 +123,81 @@ const MIN_GAP = {
   tick: 0.025, step: 0.06, st_tile: 0.06, st_wet: 0.06, st_metal: 0.06,
   st_carpet: 0.06, st_stone: 0.06, st_wood: 0.06, st_grass: 0.06,
   wade: 0.12, gun2: 0.045, hit: 0.04, crit: 0.05, gold: 0.045, drip: 0.08,
+  ricochet: 0.055, bullet_water: 0.06, lava_hiss: 0.18, steam_burst: 0.16, dash: 0.12,
 };
 
 export const SFX_CATALOG = Object.freeze(Object.keys(PRIORITY));
+
+function vec3Of(v) {
+  if (!v) return null;
+  if (Array.isArray(v) && v.length >= 3) {
+    const x = Number(v[0]), y = Number(v[1]), z = Number(v[2]);
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) return [x, y, z];
+    return null;
+  }
+  if (typeof v === 'object' && v.x !== undefined && v.z !== undefined) {
+    const x = Number(v.x), y = Number(v.y ?? 0), z = Number(v.z);
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) return [x, y, z];
+  }
+  return null;
+}
+
+/**
+ * Compute listener-relative 3D stereo panning, distance attenuation, and physical air-absorption lowpass.
+ * Supports 2D XZ right vectors `[rx, rz]` (e.g., `[-cos(yaw), sin(yaw)]`) or full 3D `[rx, ry, rz]`.
+ */
+export function computeSpatialFromListener(sourcePos, listenerPos, listenerRight, opts = {}) {
+  const src = vec3Of(sourcePos);
+  const lis = vec3Of(listenerPos);
+  if (!src || !lis) {
+    return { pan: 0, lp: null, gain: 1, dist: 0, roomBoost: 0, from: [0, null] };
+  }
+  const dx = src[0] - lis[0];
+  const dy = src[1] - lis[1];
+  const dz = src[2] - lis[2];
+  const dist = Math.hypot(dx, dy, dz);
+  const maxDist = clamp(Number(opts.maxDist ?? 48), 4, 240);
+  const rolloff = clamp(Number(opts.rolloff ?? 1.45), 0.4, 3.0);
+  const gain = dist >= maxDist ? 0 : Math.pow(clamp(1 - dist / maxDist, 0, 1), rolloff);
+
+  let pan = 0;
+  if (listenerRight && dist > 0.02) {
+    let rx = 0, ry = 0, rz = 0;
+    if (Array.isArray(listenerRight)) {
+      if (listenerRight.length === 2) {
+        rx = Number(listenerRight[0]) || 0;
+        rz = Number(listenerRight[1]) || 0;
+      } else if (listenerRight.length >= 3) {
+        rx = Number(listenerRight[0]) || 0;
+        ry = Number(listenerRight[1]) || 0;
+        rz = Number(listenerRight[2]) || 0;
+      }
+    } else if (typeof listenerRight === 'object') {
+      rx = Number(listenerRight.x) || 0;
+      ry = Number(listenerRight.y) || 0;
+      rz = Number(listenerRight.z) || 0;
+    }
+    const rLen = Math.hypot(rx, ry, rz);
+    if (rLen > 1e-4) {
+      const horiz = Math.hypot(dx, dy, dz) || 1;
+      const side = (dx * (rx / rLen) + dy * (ry / rLen) + dz * (rz / rLen)) / horiz;
+      const nearScale = Math.min(1, dist / clamp(Number(opts.nearSpan ?? 3.2), 0.5, 12));
+      const maxPan = clamp(Number(opts.maxPan ?? 0.9), 0.1, 1);
+      pan = clamp(side * nearScale * maxPan, -maxPan, maxPan);
+    }
+  }
+
+  // Physical distance air-absorption rolloff: crisp close up (~14 kHz), warm & distant (~1.1 kHz at maxDist)
+  const baseCut = clamp(Number(opts.baseCut ?? 14000), 1200, 18000);
+  const minCut = clamp(Number(opts.minCut ?? 950), 260, baseCut);
+  const airHalfDist = clamp(Number(opts.airHalfDist ?? 18), 4, 90);
+  let lp = clamp(minCut + (baseCut - minCut) * Math.exp(-dist / airHalfDist), minCut, baseCut);
+  if (opts.occlusionLp != null && Number.isFinite(Number(opts.occlusionLp))) {
+    lp = Math.min(lp, clamp(Number(opts.occlusionLp), 220, baseCut));
+  }
+  const roomBoost = clamp((dist / maxDist) * 0.35, 0, 0.35);
+  return { pan, lp, gain, dist, roomBoost, from: [pan, lp] };
+}
 
 // Cache noise buffers per AudioContext so multiple instances reuse memory cleanly
 const noiseCache = new WeakMap();
@@ -198,6 +271,8 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
   if (!ctx) {
     return {
       play: () => false,
+      setListener: () => {},
+      computeSpatial: () => ({ pan: 0, lp: null, gain: 1, dist: 0, roomBoost: 0, from: [0, null] }),
       setUnderwater: () => {},
       setMaxVoices: () => {},
       getActiveVoices: () => 0,
@@ -397,11 +472,23 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     }
   }
 
-  let spatialAt = null; // [pan, lowpassCutoff]
+  let listenerPos = null;
+  let listenerRight = [1, 0];
+  function setListener(pos, right) {
+    const p = vec3Of(pos);
+    if (p) listenerPos = p;
+    if (right) listenerRight = right;
+  }
+  function computeSpatial(sourcePos, opts = {}) {
+    return computeSpatialFromListener(sourcePos, listenerPos, listenerRight, opts);
+  }
+
+  let spatialAt = null; // [pan, lowpassCutoff, roomBoost?]
   function makeBus(t, vol, voice, roomSend = null) {
     const bus = ctx.createGain();
     bus.gain.setValueAtTime(clamp(vol, 0, 1), safeT(t));
     let tail = bus;
+    let roomBoost = 0;
     if (spatialAt && Array.isArray(spatialAt)) {
       const lpCut = spatialAt[1];
       if (lpCut != null && Number.isFinite(Number(lpCut))) {
@@ -419,11 +506,14 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
         tail = p;
         voice.nodes.push(p);
       }
+      if (Number.isFinite(Number(spatialAt[2]))) {
+        roomBoost = clamp(Number(spatialAt[2]), 0, 0.4);
+      }
     }
     if (roomSend == null || !directDest) {
       tail.connect(roomBus);
     } else {
-      const send = clamp(roomSend, 0, 1);
+      const send = clamp(roomSend + roomBoost, 0, 1);
       const loc = ctx.createGain();
       const rm = ctx.createGain();
       loc.gain.value = 1 - send;
@@ -726,22 +816,24 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     scatter(t + r(0.26, 0.39), jit(3600, 0.14), 0.10, bus, voice);
   }
 
-  // --- Weapons: layered transient crack + body punch + mechanical bolt/shell + room tail ---
+  // --- Weapons: layered transient crack + harmonic overtone punch + mechanical bolt/shell + room tail ---
   function discharge(t, vol, kind, voice) {
     const roomSend = [0.24, 0.34, 0.22, 0.40][kind] ?? 0.26;
     const bus = makeBus(t, vol, voice, roomSend);
     if (kind === 0) {
-      // Pistol / Old Pistol: crisp supersonic snap + punchy chamber pop + slide snap + brass casing
+      // Pistol / Old Pistol: crisp supersonic snap + punchy chamber pop + metallic overtone punch + slide snap + brass
       playNoise(bufs.white, t, { filter: 'highpass', freq: jit(1450, 0.08), atk: 0.001, dec: 0.018, gain: 0.56 }, bus, voice);
       playTone(t, { type: 'triangle', freq: jit(205, 0.06), freqEnd: 42, freqDur: 0.052, atk: 0.001, dec: 0.078, gain: 0.68 }, bus, voice);
+      playTone(t, { type: 'sawtooth', freq: jit(410, 0.06), freqEnd: 118, freqDur: 0.032, filter: 'bandpass', filterFreq: jit(920, 0.08), filterQ: 1.8, atk: 0.001, dec: 0.038, gain: 0.22 }, bus, voice);
       playNoise(bufs.white, t, { filter: 'bandpass', freq: jit(2050, 0.09), freqEnd: 460, freqDur: 0.068, q: 0.82, atk: 0.002, dec: 0.072, gain: 0.70 }, bus, voice);
       playNoise(bufs.pink, t + 0.002, { filter: 'lowpass', freq: jit(1680, 0.08), freqEnd: 230, freqDur: 0.13, atk: 0.002, dec: 0.145, gain: 0.60 }, bus, voice);
       playFM(t + r(0.030, 0.042), { freq: jit(690, 0.07), ratio: 2.74, index: 760, indexDur: 0.018, atk: 0.002, dec: 0.034, gain: 0.18 }, bus, voice);
       brassCasing(t, vol, bus, voice);
     } else if (kind === 1) {
-      // Heavy Rifle / Shotgun: thunderous chest boom + crack + wide wave + mechanical bolt/pump rack
+      // Heavy Rifle / Shotgun: thunderous chest boom + harmonic barrel punch + wide wave + mechanical bolt/pump rack
       playNoise(bufs.white, t, { filter: 'highpass', freq: jit(1100, 0.08), atk: 0.001, dec: 0.025, gain: 0.62 }, bus, voice);
       playTone(t, { type: 'sine', freq: jit(142, 0.06), freqEnd: 28, freqDur: 0.14, atk: 0.001, dec: 0.21, gain: 0.84 }, bus, voice);
+      playTone(t, { type: 'sawtooth', freq: jit(284, 0.06), freqEnd: 68, freqDur: 0.065, filter: 'lowpass', filterFreq: 980, filterQ: 1.5, atk: 0.001, dec: 0.082, gain: 0.28 }, bus, voice);
       playNoise(bufs.pink, t, { filter: 'lowpass', freq: jit(2400, 0.08), freqEnd: 195, freqDur: 0.28, atk: 0.002, dec: 0.32, gain: 0.86 }, bus, voice);
       playNoise(bufs.white, t + 0.004, { filter: 'bandpass', freq: jit(1240, 0.09), freqEnd: 320, freqDur: 0.13, q: 0.78, atk: 0.002, dec: 0.14, gain: 0.50 }, bus, voice);
       playFM(t + 0.003, { freq: jit(235, 0.07), ratio: 2.28, index: 290, indexDur: 0.048, atk: 0.002, dec: 0.095, gain: 0.22 }, bus, voice);
@@ -751,13 +843,14 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       playFM(p2, { freq: jit(510, 0.07), ratio: 2.66, index: 560, indexDur: 0.022, atk: 0.002, dec: 0.040, gain: 0.19 }, bus, voice);
       brassCasing(t + 0.12, vol, bus, voice);
     } else if (kind === 2) {
-      // Rapid Auto / SMG: lean, tight bolt snap + crisp supersonic bark
+      // Rapid Auto / SMG: lean, tight bolt snap + crisp supersonic overtone bark
       playTone(t, { type: 'triangle', freq: jit(890, 0.09), freqEnd: 310, freqDur: 0.015, atk: 0.001, dec: 0.020, gain: 0.25 }, bus, voice);
       playTone(t + 0.002, { type: 'triangle', freq: jit(192, 0.07), freqEnd: 52, freqDur: 0.042, atk: 0.001, dec: 0.058, gain: 0.62 }, bus, voice);
+      playTone(t + 0.002, { type: 'sawtooth', freq: jit(385, 0.07), freqEnd: 120, freqDur: 0.028, filter: 'bandpass', filterFreq: 1120, filterQ: 1.6, atk: 0.001, dec: 0.032, gain: 0.18 }, bus, voice);
       playNoise(bufs.white, t + 0.002, { filter: 'bandpass', freq: jit(1720, 0.10), freqEnd: 400, freqDur: 0.068, q: 0.90, atk: 0.002, dec: 0.074, gain: 0.64 }, bus, voice);
       playNoise(bufs.crackle, t + 0.002, { filter: 'bandpass', freq: jit(2250, 0.10), q: 1.6, atk: 0.002, dec: 0.024, gain: 0.26 }, bus, voice);
     } else {
-      // Stick Grenade Launch / Heavy Cannon: breech/pin clank + deep mortar punch + hollow tube whoosh
+      // Stick Grenade Launch / Heavy Cannon: breech/pin clank + deep mortar punch + resonant tube overtone
       playFM(t, { freq: jit(195, 0.06), ratio: 2.74, index: 360, indexDur: 0.036, atk: 0.002, dec: 0.072, gain: 0.30 }, bus, voice);
       playTone(t + 0.004, { type: 'sine', freq: jit(102, 0.06), freqEnd: 24, freqDur: 0.25, atk: 0.003, dec: 0.32, gain: 0.84 }, bus, voice);
       playNoise(bufs.brown, t + 0.004, { filter: 'lowpass', freq: jit(1100, 0.08), freqEnd: 135, freqDur: 0.38, atk: 0.004, dec: 0.45, gain: 0.86 }, bus, voice);
@@ -998,6 +1091,114 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       playNoise(bufs.white, t, { filter: 'bandpass', freq: jit(2350), freqEnd: jit(1320), freqDur: 0.30, q: 0.9, atk: 0.004, dec: 0.32, gain: 0.46 }, bus, v);
       playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(1080), q: 1.2, rate: 0.82, atk: 0.005, dec: 0.34, gain: 0.48 }, bus, v);
       playTone(t, { type: 'sine', freq: jit(105), freqEnd: 48, freqDur: 0.12, atk: 0.006, dec: 0.14, gain: 0.28 }, bus, v);
+    },
+
+    lava_hiss(t, vol, v) {
+      // Boiling lava crust crackle + viscous magma bubble pop + scalding steam sweep
+      const bus = makeBus(t, vol, v, 0.48);
+      const dur = r(0.42, 0.62);
+      playTone(t, { type: 'sine', freq: jit(94, 0.09), freqEnd: 162, freqDur: 0.055, atk: 0.004, dec: 0.075, gain: 0.34 }, bus, v);
+      playNoise(bufs.white, t + 0.01, {
+        filter: 'bandpass', freq: jit(3200, 0.1), freqEnd: jit(1180, 0.1), freqDur: dur,
+        q: 1.15, pts: [[0.025, 0.38], [dur * 0.45, 0.30], [dur, 0]],
+      }, bus, v);
+      playNoise(bufs.crackle, t, {
+        filter: 'bandpass', freq: jit(1560, 0.12), q: 1.5, rate: 0.9,
+        pts: [[0.015, 0.42], [dur * 0.65, 0.28], [dur, 0]],
+      }, bus, v);
+    },
+
+    steam_burst(t, vol, v) {
+      // High-pressure thermal steam vent blast + resonant pipe hiss + lingering decay
+      const bus = makeBus(t, vol, v, 0.56);
+      const dur = r(0.58, 0.82);
+      playNoise(bufs.white, t, {
+        filter: 'highpass', freq: jit(1450, 0.09),
+        pts: [[0.018, 0.48], [0.12, 0.44], [dur * 0.62, 0.22], [dur, 0]],
+      }, bus, v);
+      playNoise(bufs.pink, t, {
+        filter: 'bandpass', freq: jit(2600, 0.08), freqEnd: jit(860, 0.08), freqDur: dur,
+        q: 1.8, pts: [[0.025, 0.40], [dur * 0.45, 0.28], [dur, 0]],
+      }, bus, v);
+      playTone(t + 0.006, { type: 'sine', freq: jit(1180, 0.08), freqEnd: jit(760, 0.08), freqDur: dur * 0.55, atk: 0.012, dec: dur * 0.5, gain: 0.09 }, bus, v);
+    },
+
+    ricochet(t, vol, v) {
+      // Authentic bullet ricochet off stone/steel: stone spark impact + Doppler metallic whine
+      const bus = makeBus(t, vol, v, 0.52);
+      const fStart = r(2250, 3250);
+      const fMid = fStart * r(0.52, 0.68);
+      const fEnd = fStart * r(0.28, 0.42);
+      const dur = r(0.18, 0.28);
+      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(2600, 0.1), q: 2.2, atk: 0.001, dec: 0.026, gain: 0.36 }, bus, v);
+      playFM(t + 0.004, {
+        freq: fStart,
+        freqPts: [[dur * 0.35, fMid], [dur, fEnd]],
+        ratio: r(1.92, 2.28),
+        index: fStart * 0.45,
+        indexEnd: 12,
+        indexDur: dur * 0.65,
+        atk: 0.003,
+        dec: dur,
+        gain: 0.26,
+      }, bus, v);
+    },
+
+    bullet_water(t, vol, v) {
+      // High-velocity round slapping water surface: sharp hydro-slap + damped cavity thump + Minnaert bubbles
+      const bus = makeBus(t, vol, v, 0.48);
+      playNoise(bufs.white, t, { filter: 'bandpass', freq: jit(2400, 0.1), q: 1.4, atk: 0.001, dec: 0.018, gain: 0.34 }, bus, v);
+      playTone(t, { type: 'sine', freq: jit(210, 0.08), freqEnd: 62, freqDur: 0.075, atk: 0.002, dec: 0.095, gain: 0.42 }, bus, v);
+      playNoise(bufs.water, t + 0.004, {
+        filter: 'bandpass', freq: jit(1850, 0.1), freqEnd: 460, freqDur: 0.26,
+        q: 1.0, atk: 0.004, dec: 0.28, gain: 0.48,
+      }, bus, v);
+      playBubbles(t + 0.012, 3, 460, 1240, 0.20, 0.14, bus, v);
+    },
+
+    dash(t, vol, v) {
+      // Kinetic forward dash burst: low impulse + sweeping Doppler air whoosh + crisp sheen
+      const bus = makeBus(t, vol, v, 0.24);
+      const dur = r(0.20, 0.26);
+      playTone(t, { type: 'sine', freq: jit(168, 0.07), freqEnd: 54, freqDur: 0.085, atk: 0.003, dec: 0.11, gain: 0.44 }, bus, v);
+      playNoise(bufs.pink, t, {
+        filter: 'bandpass', freq: jit(340, 0.08),
+        freqPts: [[dur * 0.35, jit(1780, 0.08)], [dur, jit(420, 0.08)]],
+        q: 1.6, pts: [[0.016, 0.42], [dur * 0.42, 0.46], [dur, 0]],
+      }, bus, v);
+      playModal(t + 0.01, [
+        { f: jit(440, 0.05), fEnd: jit(660, 0.05), fDur: 0.14, dec: 0.15, g: 0.11 },
+      ], bus, v);
+    },
+
+    portal_hum(t, vol, v) {
+      // Liminal threshold portal resonance: warm beating Dorian fifth/ninth + sweeping bandpass shimmer
+      const bus = makeBus(t, vol, v, 0.78);
+      const dur = r(0.85, 1.15);
+      const f0 = jit(146.83, 0.02); // D3 key-coherent with game-music
+      playTone(t, { type: 'sine', freq: f0, atk: 0.08, dec: dur, gain: 0.22 }, bus, v);
+      playTone(t, { type: 'sine', freq: f0 * 1.503, atk: 0.10, dec: dur * 0.95, gain: 0.18 }, bus, v);
+      playTone(t, { type: 'triangle', freq: f0 * 2.25, filter: 'lowpass', filterFreq: 1400, atk: 0.12, dec: dur * 0.85, gain: 0.11 }, bus, v);
+      playNoise(bufs.pink, t, {
+        filter: 'bandpass', freq: jit(440, 0.08),
+        freqPts: [[dur * 0.48, jit(1320, 0.08)], [dur, jit(520, 0.08)]],
+        q: 3.4, pts: [[0.14, 0.18], [dur * 0.55, 0.22], [dur, 0]],
+      }, bus, v);
+    },
+
+    ability_unlock(t, vol, v) {
+      // Triumphant ability unlock: mechanical lock + luminous Harmony D-Lydian harmonic arpeggio bloom
+      const bus = makeBus(t, vol, v, 0.64);
+      const f0 = jit(293.66, 0.015); // D4 key-coherent with Harmony game-music
+      playTone(t, { type: 'sine', freq: f0 * 0.5, atk: 0.008, dec: 0.72, gain: 0.30 }, bus, v);
+      playFM(t, { freq: jit(587.33, 0.03), ratio: 2.0, index: 340, indexDur: 0.035, atk: 0.002, dec: 0.09, gain: 0.20 }, bus, v);
+      playModal(t + 0.03, [
+        { f: f0, atk: 0.006, dec: 0.65, g: 0.24 },
+        { f: f0 * 1.25, delay: 0.065, atk: 0.006, dec: 0.68, g: 0.21 },
+        { f: f0 * 1.5, delay: 0.13, atk: 0.008, dec: 0.74, g: 0.20 },
+        { f: f0 * 2.0, delay: 0.20, atk: 0.010, dec: 0.85, g: 0.18 },
+        { f: f0 * 2.5, delay: 0.27, atk: 0.012, dec: 0.72, g: 0.12 },
+      ], bus, v);
     },
 
     // ── Movement & Parkour ──
@@ -1718,7 +1919,38 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     if (ctx.state && ctx.state !== 'running') return false;
     const fn = sounds[name];
     if (!fn) return false;
-    const vol = clamp(Number.isFinite(volume) ? volume : 1, 0, 1);
+    let vol = clamp(Number.isFinite(volume) ? volume : 1, 0, 1);
+    let resolvedFrom = null;
+
+    // Support:
+    //  1) Legacy 2-tuple [pan, lowpassCutoff]
+    //  2) 3D world position [x, y, z] (computes pan, air-absorption lowpass & gain via setListener)
+    //  3) Spatial descriptor object { pos, pan, lp, gain, maxDist, occlusionLp }
+    if (Array.isArray(from)) {
+      if (from.length >= 3 && listenerPos) {
+        const sp = computeSpatialFromListener(from, listenerPos, listenerRight);
+        vol = clamp(vol * sp.gain, 0, 1);
+        resolvedFrom = [sp.pan, sp.lp, sp.roomBoost];
+      } else {
+        resolvedFrom = from;
+      }
+    } else if (from && typeof from === 'object') {
+      if (from.pos && listenerPos) {
+        const sp = computeSpatialFromListener(from.pos, listenerPos, listenerRight, from);
+        vol = clamp(vol * (from.applyDistanceGain === false ? 1 : sp.gain), 0, 1);
+        resolvedFrom = [
+          from.pan != null ? from.pan : sp.pan,
+          from.lp != null ? Math.min(Number(from.lp), sp.lp ?? Number(from.lp)) : sp.lp,
+          sp.roomBoost,
+        ];
+      } else {
+        if (from.gain != null && Number.isFinite(Number(from.gain))) {
+          vol = clamp(vol * Number(from.gain), 0, 1);
+        }
+        resolvedFrom = [from.pan ?? 0, from.lp ?? null, from.roomBoost ?? 0];
+      }
+    }
+
     if (vol <= 0.0005) return false;
 
     const now = safeT(ctx.currentTime);
@@ -1733,7 +1965,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     if (!voice) return false;
 
     lastPlayedAt.set(name, now);
-    spatialAt = from;
+    spatialAt = resolvedFrom;
     try {
       fn(now, vol, voice);
       voice.finish();
@@ -1748,6 +1980,8 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
 
   return {
     play,
+    setListener,
+    computeSpatial,
     setUnderwater,
     setMaxVoices(n) {
       maxVoices = clamp(Math.floor(Number(n) || 24), 4, 64);
