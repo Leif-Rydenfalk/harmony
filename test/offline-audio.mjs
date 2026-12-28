@@ -539,6 +539,118 @@ class DelayNode extends OfflineNode {
   }
 }
 
+function ifftRadix2(re, im) {
+  const n = re.length;
+  for (let i = 0; i < n; i++) im[i] = -im[i];
+  fftRadix2(re, im);
+  const inv = 1 / n;
+  for (let i = 0; i < n; i++) {
+    re[i] *= inv;
+    im[i] = -im[i] * inv;
+  }
+}
+
+// Exact zero-latency uniformly partitioned overlap-add FFT ConvolverNode (B=128, Nfft=256)
+class ConvolverNode extends OfflineNode {
+  constructor(c) {
+    super(c);
+    this._buffer = null;
+    this.normalize = true;
+    this.parts = null;
+    this.ovL = new Float32Array(BLOCK);
+    this.ovR = new Float32Array(BLOCK);
+    this.head = 0;
+  }
+  get buffer() { return this._buffer; }
+  set buffer(b) {
+    this._buffer = b;
+    this.ovL.fill(0);
+    this.ovR.fill(0);
+    this.head = 0;
+    if (!b) { this.parts = null; return; }
+    const NFFT = BLOCK * 2;
+    const srcL = b.getChannelData(0);
+    const srcR = b.numberOfChannels > 1 ? b.getChannelData(1) : srcL;
+    const ratio = b.sampleRate / this.ctx.sampleRate;
+    const outLen = Math.max(1, Math.floor(srcL.length / ratio));
+    const numP = Math.ceil(outLen / BLOCK);
+    const hLRe = [], hLIm = [], hRRe = [], hRIm = [];
+    const xLRe = [], xLIm = [], xRRe = [], xRIm = [];
+    for (let p = 0; p < numP; p++) {
+      const rl = new Float64Array(NFFT), il = new Float64Array(NFFT);
+      const rr = new Float64Array(NFFT), ir = new Float64Array(NFFT);
+      const base = p * BLOCK;
+      for (let s = 0; s < BLOCK; s++) {
+        const idx = base + s;
+        if (idx < outLen) {
+          const si = Math.min(srcL.length - 1, (idx * ratio) | 0);
+          rl[s] = srcL[si];
+          rr[s] = srcR[si];
+        }
+      }
+      fftRadix2(rl, il);
+      fftRadix2(rr, ir);
+      hLRe.push(rl); hLIm.push(il); hRRe.push(rr); hRIm.push(ir);
+      xLRe.push(new Float64Array(NFFT)); xLIm.push(new Float64Array(NFFT));
+      xRRe.push(new Float64Array(NFFT)); xRIm.push(new Float64Array(NFFT));
+    }
+    this.parts = {
+      numP, hLRe, hLIm, hRRe, hRIm, xLRe, xLIm, xRRe, xRIm,
+      yLRe: new Float64Array(NFFT), yLIm: new Float64Array(NFFT),
+      yRRe: new Float64Array(NFFT), yRIm: new Float64Array(NFFT),
+      nonzero: new Uint8Array(numP),
+    };
+  }
+  process() {
+    this.mix();
+    const P = this.parts;
+    if (!P) { this.L.fill(0); this.R.fill(0); return; }
+    const NFFT = BLOCK * 2;
+    const h = this.head;
+    const xlRe = P.xLRe[h], xlIm = P.xLIm[h];
+    const xrRe = P.xRRe[h], xrIm = P.xRIm[h];
+    xlRe.fill(0); xlIm.fill(0); xrRe.fill(0); xrIm.fill(0);
+    let any = 0;
+    for (let s = 0; s < BLOCK; s++) {
+      const l = this.L[s], r = this.R[s];
+      xlRe[s] = l; xrRe[s] = r;
+      if (l !== 0 || r !== 0) any = 1;
+    }
+    P.nonzero[h] = any;
+    if (any) {
+      fftRadix2(xlRe, xlIm);
+      fftRadix2(xrRe, xrIm);
+    }
+    const yLRe = P.yLRe, yLIm = P.yLIm, yRRe = P.yRRe, yRIm = P.yRIm;
+    yLRe.fill(0); yLIm.fill(0); yRRe.fill(0); yRIm.fill(0);
+    let activeParts = 0;
+    for (let p = 0; p < P.numP; p++) {
+      const xi = (h - p + P.numP) % P.numP;
+      if (!P.nonzero[xi]) continue;
+      activeParts++;
+      const aL = P.xLRe[xi], bL = P.xLIm[xi], cL = P.hLRe[p], dL = P.hLIm[p];
+      const aR = P.xRRe[xi], bR = P.xRIm[xi], cR = P.hRRe[p], dR = P.hRIm[p];
+      for (let k = 0; k < NFFT; k++) {
+        yLRe[k] += aL[k] * cL[k] - bL[k] * dL[k];
+        yLIm[k] += aL[k] * dL[k] + bL[k] * cL[k];
+        yRRe[k] += aR[k] * cR[k] - bR[k] * dR[k];
+        yRIm[k] += aR[k] * dR[k] + bR[k] * cR[k];
+      }
+    }
+    if (activeParts > 0) {
+      ifftRadix2(yLRe, yLIm);
+      ifftRadix2(yRRe, yRIm);
+    }
+    for (let s = 0; s < BLOCK; s++) {
+      this.L[s] = yLRe[s] + this.ovL[s];
+      this.R[s] = yRRe[s] + this.ovR[s];
+      this.ovL[s] = yLRe[BLOCK + s];
+      this.ovR[s] = yRRe[BLOCK + s];
+    }
+    this.head = (h + 1) % P.numP;
+  }
+}
+
 export class OfflineAudioContext {
   constructor({ sampleRate = 48000 } = {}) {
     this.sampleRate = sampleRate;
@@ -570,6 +682,7 @@ export class OfflineAudioContext {
   createWaveShaper() { return new ShaperNode(this); }
   createDynamicsCompressor() { return new CompNode(this); }
   createDelay(maxSec = 1.0) { return new DelayNode(this, maxSec); }
+  createConvolver() { return new ConvolverNode(this); }
 
   render(seconds, onTick = null, tickStep = 0.05) {
     const blocks = Math.ceil((seconds * this.sampleRate) / BLOCK);

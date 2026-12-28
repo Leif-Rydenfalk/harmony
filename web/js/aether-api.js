@@ -14,8 +14,30 @@ import { REALM_TRACKS } from './realm-tracks.js';
 import { FULL_SONGS } from './full-songs.js';
 import { JAZZ_MOLL_TRACKS } from './jazz-moll-tracks.js';
 import { PRESETS, packParams64 } from './presets.js';
+import {
+  PBR_ACOUSTIC_MATERIALS,
+  PBR_MATERIAL_NAMES,
+  resolvePbrMaterial,
+  minnaertFrequency,
+  minnaertRadiusMm,
+  solveRoomAcoustics,
+  computeImageSourceReflections,
+  synthesizePbrImpulseResponse,
+  createPbrIrCache,
+  createPbrConvolverRig,
+  computeOcclusion,
+  applyOcclusionToNodes,
+} from './pbr-acoustics.js';
 import { createGameSfx, createMasterCeiling, computeSpatialFromListener, SFX_CATALOG } from './game-sfx.js';
-import { createGameAmbience, createBufferMaker, AMBIENCE_RECIPES } from './game-ambience.js';
+import {
+  createGameAmbience,
+  createBufferMaker,
+  AMBIENCE_RECIPES,
+  AMBIENCE_FEATURES,
+  AMBIENCE_FEATURE_DOMAINS,
+  AMBIENCE_FEATURE_MAP,
+  evaluateAmbienceFeatures,
+} from './game-ambience.js';
 import { createGameMusic, makeMusic, MUSIC_THEMES } from './game-music.js';
 
 export const ALL_TRACKS = { ...JAZZ_MOLL_TRACKS, ...FULL_SONGS, ...REALM_TRACKS, ...ORCHESTRA_TRACKS };
@@ -79,6 +101,18 @@ export {
   loadManifest,
   renderHybridNote,
   renderOrchestraTrackOffline,
+  PBR_ACOUSTIC_MATERIALS,
+  PBR_MATERIAL_NAMES,
+  resolvePbrMaterial,
+  minnaertFrequency,
+  minnaertRadiusMm,
+  solveRoomAcoustics,
+  computeImageSourceReflections,
+  synthesizePbrImpulseResponse,
+  createPbrIrCache,
+  createPbrConvolverRig,
+  computeOcclusion,
+  applyOcclusionToNodes,
   createGameSfx,
   createMasterCeiling,
   computeSpatialFromListener,
@@ -86,6 +120,10 @@ export {
   createGameAmbience,
   createBufferMaker,
   AMBIENCE_RECIPES,
+  AMBIENCE_FEATURES,
+  AMBIENCE_FEATURE_DOMAINS,
+  AMBIENCE_FEATURE_MAP,
+  evaluateAmbienceFeatures,
   createGameMusic,
   makeMusic,
   MUSIC_THEMES,

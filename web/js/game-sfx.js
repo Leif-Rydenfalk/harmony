@@ -6,6 +6,7 @@
 //   - Deterministic parameter clamping (zero NaN/Inf, Safari-safe exponential ramps), clean suspend/resume/dispose
 
 import { analyzeRaytracedProbe } from './emberwild-acoustics.js';
+import { solveRoomAcoustics, computeOcclusion } from './pbr-acoustics.js';
 
 const TAU = Math.PI * 2;
 const EXP_FLOOR = 0.0001;
@@ -354,6 +355,8 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       setListener: () => {},
       setRoomSize: () => {},
       setAcousticProfile: () => {},
+      getAcousticProfile: () => null,
+      setDuckTarget: () => {},
       computeSpatial: () => ({ pan: 0, lp: null, gain: 1, dist: 0, roomBoost: 0, from: [0, null] }),
       setUnderwater: () => {},
       setMaxVoices: () => {},
@@ -430,8 +433,16 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     metalRing: 0.08,
     brightness: 0.82,
     taps: [],
+    solved: null,
   };
   let hasLiveProbe = false;
+  let duckTarget = typeof options.onDuck === 'function' ? options.onDuck : null;
+
+  function setDuckTarget(target) {
+    if (typeof target === 'function') duckTarget = target;
+    else if (target && typeof target.duck === 'function') duckTarget = (depth, rel) => target.duck(depth, rel);
+    else duckTarget = null;
+  }
 
   function setRoomSize(size = 16, soft = 0.06) {
     if (Number.isFinite(Number(size))) roomSize = clamp(Number(size), 3, 90);
@@ -441,19 +452,30 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       pbrProfile.absorb = roomSoft;
       pbrProfile.hfCutHz = clamp(1200 + 8600 * Math.pow(1 - roomSoft, 1.4), 1000, 10800);
       pbrProfile.brightness = 1 - roomSoft;
+      pbrProfile.solved = solveRoomAcoustics({ roomSize, absorb: roomSoft });
     }
   }
 
   // Feed real-time ray-traced probe from room-sound (`walls: [[dist, absorb, dx, dy, dz, matId?]]`)
+  // or a 3D PBR room spec ({ width, height, depth, material / materials }).
   function setAcousticProfile(probeData, right = null) {
     if (!probeData || typeof probeData !== 'object') {
       hasLiveProbe = false;
+      pbrProfile.solved = null;
       return;
     }
     analyzeRaytracedProbe(probeData, right || listenerRight, pbrProfile);
+    pbrProfile.solved = solveRoomAcoustics(probeData);
+    if (!pbrProfile.taps.length && pbrProfile.solved) {
+      pbrProfile.roomSize = clamp(pbrProfile.solved.meanFreePath * 2.2, 3, 90);
+      pbrProfile.absorb = pbrProfile.solved.alphaMid;
+      pbrProfile.hfCutHz = pbrProfile.solved.hfCutHz;
+      pbrProfile.metalRing = pbrProfile.solved.metalRing;
+      pbrProfile.brightness = pbrProfile.solved.brightness;
+    }
     roomSize = pbrProfile.roomSize;
     roomSoft = pbrProfile.absorb;
-    hasLiveProbe = pbrProfile.taps.length > 0;
+    hasLiveProbe = pbrProfile.taps.length > 0 || pbrProfile.solved != null;
   }
 
   // Round-robin state per cue so consecutive footsteps, shots, clicks NEVER repeat the same variant
@@ -614,7 +636,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     return computeSpatialFromListener(sourcePos, listenerPos, listenerRight, opts);
   }
 
-  let spatialAt = null; // [pan, lowpassCutoff, roomBoost?]
+  let spatialAt = null; // [pan, lowpassCutoff, roomBoost?, occlusionObj?]
   // makeBus supports:
   //   - legacy roomSend (0..1): proportional split between closeBus & roomBus
   //   - opts { directGain, roomGain }: independent close punch + hot chamber reverb send (for loud realistic weapons!)
@@ -624,11 +646,27 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     let tail = bus;
     let roomBoost = 0;
     if (spatialAt && Array.isArray(spatialAt)) {
-      const lpCut = spatialAt[1];
+      const occ = spatialAt[3];
+      let lpCut = spatialAt[1];
+      if (occ && occ.occluded) {
+        lpCut = lpCut != null && Number.isFinite(Number(lpCut))
+          ? Math.min(Number(lpCut), occ.lowpassHz)
+          : occ.lowpassHz;
+        if (Math.abs(occ.lowShelfDb) > 0.25) {
+          const ls = ctx.createBiquadFilter();
+          ls.type = 'lowshelf';
+          ls.frequency.setValueAtTime(safeF(occ.lowShelfHz || 220), safeT(t));
+          ls.gain.setValueAtTime(clamp(occ.lowShelfDb, -12, 12), safeT(t));
+          tail.connect(ls);
+          tail = ls;
+          voice.nodes.push(ls);
+        }
+      }
       if (lpCut != null && Number.isFinite(Number(lpCut))) {
         const f = ctx.createBiquadFilter();
         f.type = 'lowpass';
         f.frequency.setValueAtTime(safeF(Number(lpCut)), safeT(t));
+        if (occ && occ.lowpassQ) f.Q.setValueAtTime(clamp(occ.lowpassQ, 0.5, 2.2), safeT(t));
         tail.connect(f);
         tail = f;
         voice.nodes.push(f);
@@ -2778,19 +2816,26 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
         resolvedFrom = from;
       }
     } else if (from && typeof from === 'object') {
+      const occ = from.occlusion
+        ? (from.occlusion.transmissionDb ? from.occlusion : computeOcclusion(from.occlusion))
+        : null;
+      if (occ && occ.occluded) {
+        vol = clamp(vol * occ.gain, 0, 1);
+      }
       if (from.pos && listenerPos) {
         const sp = computeSpatialFromListener(from.pos, listenerPos, listenerRight, from);
         vol = clamp(vol * (from.applyDistanceGain === false ? 1 : sp.gain), 0, 1);
         resolvedFrom = [
           from.pan != null ? from.pan : sp.pan,
           from.lp != null ? Math.min(Number(from.lp), sp.lp ?? Number(from.lp)) : sp.lp,
-          sp.roomBoost,
+          sp.roomBoost + (occ ? occ.wetLeak * 0.25 : 0),
+          occ,
         ];
       } else {
         if (from.gain != null && Number.isFinite(Number(from.gain))) {
           vol = clamp(vol * Number(from.gain), 0, 1);
         }
-        resolvedFrom = [from.pan ?? 0, from.lp ?? null, from.roomBoost ?? 0];
+        resolvedFrom = [from.pan ?? 0, from.lp ?? null, (from.roomBoost ?? 0) + (occ ? occ.wetLeak * 0.25 : 0), occ];
       }
     }
 
@@ -2808,6 +2853,10 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     if (!voice) return false;
 
     lastPlayedAt.set(name, now);
+    if (duckTarget && (name === 'boom' || name === 'roar' || name === 'slam' || name.startsWith('gun'))) {
+      const duckAmt = name === 'boom' || name === 'roar' ? 0.52 : 0.36;
+      try { duckTarget(clamp(duckAmt * vol, 0.1, 0.72), name === 'boom' ? 0.55 : 0.32); } catch {}
+    }
     spatialAt = resolvedFrom;
     try {
       fn(now, vol, voice);
@@ -2826,6 +2875,8 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     setListener,
     setRoomSize,
     setAcousticProfile,
+    getAcousticProfile: () => ({ ...pbrProfile, taps: pbrProfile.taps.slice() }),
+    setDuckTarget,
     computeSpatial,
     setUnderwater,
     setMaxVoices(n) {
