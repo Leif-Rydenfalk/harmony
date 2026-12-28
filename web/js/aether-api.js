@@ -14,6 +14,8 @@ import { REALM_TRACKS } from './realm-tracks.js';
 import { FULL_SONGS } from './full-songs.js';
 import { JAZZ_MOLL_TRACKS } from './jazz-moll-tracks.js';
 import { PRESETS, packParams64 } from './presets.js';
+import { createGameSfx, createMasterCeiling, SFX_CATALOG } from './game-sfx.js';
+import { createGameAmbience, createBufferMaker, AMBIENCE_RECIPES } from './game-ambience.js';
 
 export const ALL_TRACKS = { ...JAZZ_MOLL_TRACKS, ...FULL_SONGS, ...REALM_TRACKS, ...ORCHESTRA_TRACKS };
 
@@ -76,4 +78,10 @@ export {
   loadManifest,
   renderHybridNote,
   renderOrchestraTrackOffline,
+  createGameSfx,
+  createMasterCeiling,
+  SFX_CATALOG,
+  createGameAmbience,
+  createBufferMaker,
+  AMBIENCE_RECIPES,
 };
