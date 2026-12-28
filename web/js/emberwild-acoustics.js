@@ -136,3 +136,125 @@ export function measureRoom(roomKey) {
   const rp = reverbParams(p, { deep: r.deep });
   return { ...r, probe: p, reverb: rp };
 }
+
+// ============================================================================
+// Physically Based Ray-Traced PBR Wall Material Acoustics (harmony-audio@0.5.0)
+// Maps real surface roughness/gloss/material families to Sabine broadband absorption (alpha),
+// high-frequency reflection cutoff (hfCutHz), specular brightness, and metallic modal ring.
+// ============================================================================
+export const PBR_MATERIALS = Object.freeze({
+  glazed_tile: { alpha: 0.03, hfCutHz: 10200, brightness: 0.96, metalRing: 0.08, scatter: 0.12 },
+  wet_tile:    { alpha: 0.025, hfCutHz: 11200, brightness: 1.00, metalRing: 0.10, scatter: 0.08 },
+  water:       { alpha: 0.02, hfCutHz: 10800, brightness: 0.98, metalRing: 0.05, scatter: 0.15 },
+  obsidian:    { alpha: 0.035, hfCutHz: 9200, brightness: 0.92, metalRing: 0.14, scatter: 0.10 },
+  metal:       { alpha: 0.045, hfCutHz: 8400, brightness: 0.88, metalRing: 0.52, scatter: 0.18 },
+  concrete:    { alpha: 0.065, hfCutHz: 6600, brightness: 0.74, metalRing: 0.04, scatter: 0.30 },
+  stone:       { alpha: 0.08, hfCutHz: 5800, brightness: 0.68, metalRing: 0.02, scatter: 0.40 },
+  brick:       { alpha: 0.11, hfCutHz: 5100, brightness: 0.62, metalRing: 0.00, scatter: 0.45 },
+  wood:        { alpha: 0.24, hfCutHz: 3400, brightness: 0.42, metalRing: 0.00, scatter: 0.52 },
+  foliage:     { alpha: 0.58, hfCutHz: 1750, brightness: 0.22, metalRing: 0.00, scatter: 0.85 },
+  soil:        { alpha: 0.55, hfCutHz: 1950, brightness: 0.24, metalRing: 0.00, scatter: 0.78 },
+  carpet:      { alpha: 0.72, hfCutHz: 1250, brightness: 0.14, metalRing: 0.00, scatter: 0.90 },
+});
+
+// Direct lookup for Dungeon/voxel PBR surface IDs (1..55) -> PBR acoustic family
+export const DUNGEON_PBR_MAP = Object.freeze({
+  1: 'concrete', 2: 'glazed_tile', 3: 'metal', 4: 'stone', 5: 'concrete',
+  6: 'metal', 8: 'carpet', 9: 'wood', 12: 'stone', 16: 'wet_tile',
+  17: 'glazed_tile', 18: 'wood', 19: 'brick', 23: 'obsidian', 24: 'metal',
+  25: 'obsidian', 28: 'concrete', 29: 'concrete', 30: 'concrete', 31: 'concrete',
+  32: 'carpet', 33: 'foliage', 34: 'soil', 35: 'glazed_tile', 36: 'obsidian',
+  37: 'carpet', 38: 'carpet', 39: 'carpet', 40: 'stone', 41: 'glazed_tile',
+  42: 'glazed_tile', 43: 'foliage', 44: 'stone', 45: 'brick', 46: 'metal',
+  47: 'wet_tile', 48: 'concrete', 49: 'obsidian',
+});
+
+export function pbrAcousticOf(materialIdOrKey) {
+  if (typeof materialIdOrKey === 'string') {
+    return PBR_MATERIALS[materialIdOrKey] || PBR_MATERIALS.stone;
+  }
+  const fam = DUNGEON_PBR_MAP[materialIdOrKey | 0];
+  return PBR_MATERIALS[fam] || PBR_MATERIALS.stone;
+}
+
+/**
+ * Convert a ray-traced probe (walls: [[dist, absorb, dx, dy, dz, mat?]], enclosure, free, open, absorb)
+ * into up to 6 stereo early-reflection taps + room material summary for real-time PBR reverb & close echoes.
+ * Zero heavy allocations when reusing an optional `out` object.
+ */
+export function analyzeRaytracedProbe(p, right = [1, 0], out = null) {
+  const res = out || {
+    roomSize: 16,
+    absorb: 0.1,
+    enclosure: 0.7,
+    open: 0,
+    hfCutHz: 6200,
+    metalRing: 0,
+    brightness: 0.7,
+    taps: [],
+  };
+  if (!p || typeof p !== 'object') return res;
+
+  const rx = Array.isArray(right) ? (Number(right[0]) || 1) : 1;
+  const rz = Array.isArray(right) ? (Number(right.length >= 3 ? right[2] : right[1]) || 0) : 0;
+  const rLen = Math.hypot(rx, rz) || 1;
+  const nx = rx / rLen, nz = rz / rLen;
+
+  res.roomSize = Math.max(3, Math.min(90, (Number(p.free) || 8) * 1.9));
+  res.absorb = Math.max(0.02, Math.min(0.95, Number(p.absorb ?? 0.12)));
+  res.enclosure = Math.max(0, Math.min(1, Number(p.enclosure ?? 0.7)));
+  res.open = Math.max(0, Math.min(1, Number(p.open ?? 0)));
+
+  const walls = Array.isArray(p.walls) ? p.walls : [];
+  let cutSum = 0, metalSum = 0, brightSum = 0, matCount = 0;
+  res.taps.length = 0;
+
+  if (walls.length) {
+    let validCount = 0;
+    for (let i = 0; i < walls.length; i++) if (walls[i][0] >= 0.65) validCount++;
+    const step = Math.max(1, Math.floor(validCount / 6));
+    let seen = 0;
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      const d = Number(w[0]) || 0;
+      if (d < 0.65) continue;
+      const matProp = w[5] != null ? pbrAcousticOf(w[5]) : null;
+      const alpha = matProp ? matProp.alpha : Math.max(0.02, Math.min(0.95, Number(w[1] ?? res.absorb)));
+      const hfCut = matProp
+        ? matProp.hfCutHz
+        : Math.max(1000, Math.min(11500, 1100 + 9600 * Math.pow(1 - alpha, 1.45)));
+      const metal = matProp ? matProp.metalRing : 0;
+      const bright = matProp ? matProp.brightness : (1 - alpha);
+
+      cutSum += hfCut;
+      metalSum += metal;
+      brightSum += bright;
+      matCount++;
+
+      if (seen % step === 0 && res.taps.length < 6) {
+        const dt = (2 * d) / 343 + 0.0008 * res.taps.length;
+        if (dt <= 0.24) {
+          const dx = Number(w[2]) || 0;
+          const dz = Number(w[4]) || 0;
+          const pan = Math.max(-0.92, Math.min(0.92, (dx * nx + dz * nz) * 0.92));
+          const gain = ((1 - alpha) * res.enclosure * (1 - 0.65 * res.open)) / (1 + d / 6.5);
+          // Air absorption further darkens distant walls
+          const tapCut = Math.max(850, hfCut * Math.exp(-d / 28));
+          res.taps.push({ dt, pan, gain, hfCut: tapCut, metal, dist: d, alpha });
+        }
+      }
+      seen++;
+    }
+  }
+
+  if (matCount > 0) {
+    res.hfCutHz = cutSum / matCount;
+    res.metalRing = metalSum / matCount;
+    res.brightness = brightSum / matCount;
+  } else {
+    res.hfCutHz = Math.max(1000, 1200 + 9200 * Math.pow(1 - res.absorb, 1.4));
+    res.metalRing = 0;
+    res.brightness = 1 - res.absorb;
+  }
+  return res;
+}

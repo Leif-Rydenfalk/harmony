@@ -1,6 +1,6 @@
 {
   "name": "harmony-audio",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "license": "MIT",
   "description": "Harmony (music.ce-net.com) — Real-Time Procedural Adaptive Music, Spatial Game SFX, Foley & Liminal Ambience Engine + Phase Plant-style Rust/WASM Universal Parametric Modular Synthesizer",
@@ -28,7 +28,7 @@
     "build:wasm": "cd crates/aetherplant-dsp && cargo build --release --target wasm32-unknown-unknown && mkdir -p ../../web/pkg && cp target/wasm32-unknown-unknown/release/aetherplant_bg.wasm ../../web/pkg/aetherplant_bg.wasm",
     "render:orchestra": "node scripts/render-orchestra.mjs",
     "dev": "node server.mjs",
-    "test": "node --test test/aetherplant.test.mjs test/game-sfx.test.mjs test/game-music.test.mjs",
-    "test:sfx": "node --test test/game-sfx.test.mjs test/game-music.test.mjs"
+    "test": "node --test test/aetherplant.test.mjs test/game-sfx.test.mjs test/game-music.test.mjs test/sfx-spectral.test.mjs",
+    "test:sfx": "node --test test/game-sfx.test.mjs test/game-music.test.mjs test/sfx-spectral.test.mjs"
   }
 }

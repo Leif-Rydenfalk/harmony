@@ -5,6 +5,8 @@
 //   - Soft-clipping dynamics, underwater muffle filter, priority voice limiting for mobile/Safari/2019 iPad
 //   - Deterministic parameter clamping (zero NaN/Inf, Safari-safe exponential ramps), clean suspend/resume/dispose
 
+import { analyzeRaytracedProbe } from './emberwild-acoustics.js';
+
 const TAU = Math.PI * 2;
 const EXP_FLOOR = 0.0001;
 
@@ -39,15 +41,19 @@ export function makeCeilingCurve(thresh = 0.88, ceil = 0.985, len = 2048) {
   return curve;
 }
 
-// Warm asymmetric soft-saturator curve (analog-style bus conditioning without harsh digital clipping).
-export function makeSaturatorCurve(drive = 1.38, len = 1024) {
+// Warm asymmetric analog tape/console saturator curve (unit slope at 0, subtle even+odd harmonics, DC-free).
+export function makeSaturatorCurve(drive = 1.42, len = 1024, bias = 0.08) {
   const n = Math.max(64, len | 0);
   const curve = new Float32Array(n);
   const k = clamp(drive, 0.5, 4.0);
-  const norm = Math.tanh(k);
+  const b = clamp(bias, 0, 0.25);
+  const tb = Math.tanh(b);
+  const normPos = Math.tanh(k + b) - tb;
+  const normNeg = Math.tanh(k - b) + tb;
+  const norm = Math.max(normPos, normNeg, 1e-4);
   for (let i = 0; i < n; i++) {
     const x = (i * 2) / (n - 1) - 1;
-    curve[i] = Math.tanh(x * k) / norm;
+    curve[i] = clamp((Math.tanh(x * k + b) - tb) / norm, -1, 1);
   }
   return curve;
 }
@@ -89,6 +95,16 @@ export function makeNoiseData(sampleRate, seconds, kind = 'pink', rng = Math.ran
       const drop = p < 0.009 ? (rng() * 2 - 1) * (0.55 + rng() * 0.45) : 0;
       d[i] = clamp(lp * 0.46 + drop * 0.65, -1, 1);
     }
+  } else if (kind === 'gunpowder') {
+    // High-crest supersonic ballistic crack + dense granular propellant burst (zero thin hiss)
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      const w = rng() * 2 - 1;
+      lp += 0.36 * (w - lp);
+      const spike = rng() < 0.045 ? (rng() * 2 - 1) * 1.15 : 0;
+      const body = Math.tanh((w * 0.68 + lp * 0.52 + spike) * 1.65);
+      d[i] = clamp(body, -1, 1);
+    }
   } else {
     // 'crackle': impulse-rich physical gravel/debris/spark texture
     for (let i = 0; i < len; i++) {
@@ -106,13 +122,17 @@ const PRIORITY = {
   boom: 4, roar: 4, boss_telegraph: 4, hscream: 4, die: 4, dark: 4, won: 4, slam: 4,
   gun0: 3, gun1: 3, gun2: 3, gun3: 3, melee: 3, axe_swing: 3, melee_hit: 3,
   hit: 3, crit: 3, hurt: 3, mdie: 3, splash: 3, slide_enter: 3, slide_exit: 3,
-  submerge: 3, emerge: 3, grenade_pin: 3, grenade_bounce: 3, reload: 3,
+  submerge: 3, emerge: 3, swim_stroke: 2, tread_water: 1, swim_breath: 3,
+  grenade_pin: 3, grenade_bounce: 3, reload: 3, reload_mag_out: 3, reload_mag_in: 3, reload_rack: 3,
   relic: 3, upgrade: 3, ability_unlock: 3, lvl: 3, growl: 3,
-  jump: 2, double_jump: 2, land: 2, crouch_slide: 2, mantle: 2, climb: 2, air_kick: 2, dash: 2,
-  creak: 2, door: 2, locked: 2, lever: 2, chest: 2, chip: 2, buy: 2, clunk: 2,
+  jump: 2, double_jump: 2, land: 2, crouch_slide: 2, mantle: 2, climb: 2, ladder_climb: 2, air_kick: 2, dash: 2,
+  creak: 2, door: 2, door_open: 2, door_close: 2, locked: 2, lever: 2, chest: 2, chip: 2, buy: 2, clunk: 2,
   gold: 2, emerald: 2, ammo: 2, armor: 2, heal: 2, item: 2,
   ricochet: 2, bullet_water: 2, lava_hiss: 2, steam_burst: 2, portal_hum: 2,
   key: 2, keyup: 2, no: 2, empty: 2, empty_click: 2, raise: 2, sizzle: 2, saw: 2, beat: 2, pant: 2,
+  // 1:1 Realistic building, HVAC ventilation & subterranean chamber Foley
+  vent: 1, duct_hum: 1, air_rush: 1, pipe_creak: 1, fluorescent_buzz: 1,
+  water_pipe_flow: 1, drain_gurgle: 1, metal_ping: 1, distant_door_thud: 2, vent_rattle: 1,
   st_tile: 1, st_wet: 1, st_metal: 1, st_carpet: 1, st_stone: 1, st_wood: 1, st_grass: 1,
   step: 1, wade: 1, drip: 1, tube: 1, wind: 1, tick: 1, puff: 1, hstep: 1, hbreath: 1,
   far1: 1, far2: 1, far3: 1, far4: 1, far5: 1, far6: 1,
@@ -122,7 +142,8 @@ const PRIORITY = {
 const MIN_GAP = {
   tick: 0.025, step: 0.06, st_tile: 0.06, st_wet: 0.06, st_metal: 0.06,
   st_carpet: 0.06, st_stone: 0.06, st_wood: 0.06, st_grass: 0.06,
-  wade: 0.12, gun2: 0.045, hit: 0.04, crit: 0.05, gold: 0.045, drip: 0.08,
+  wade: 0.12, swim_stroke: 0.16, tread_water: 0.18, ladder_climb: 0.09, climb: 0.09,
+  gun2: 0.045, hit: 0.04, crit: 0.05, gold: 0.045, drip: 0.08,
   ricochet: 0.055, bullet_water: 0.06, lava_hiss: 0.18, steam_burst: 0.16, dash: 0.12,
 };
 
@@ -217,41 +238,100 @@ function getNoiseBuffers(ctx, rng) {
     brown: build(2.6, 'brown'),
     crackle: build(1.6, 'crackle'),
     water: build(2.2, 'water'),
+    gunpowder: build(1.4, 'gunpowder'),
   };
   noiseCache.set(ctx, cached);
   return cached;
 }
 
 /**
- * Create a master dynamics + safety ceiling chain that can wrap any WebAudio destination.
+ * Create a studio mastering bus + console warmth + safety ceiling chain
+ * (DC block -> musical console EQ -> warm tape saturation -> smooth limiter -> C1 tanh ceiling).
+ * Keeps mixes punchy, fatigue-free, and cohesive across laptop speakers, headphones, iPad, and Switch.
  */
-export function createMasterCeiling(ctx, { gain = 0.84, threshold = -3.0, knee = 6.0, ratio = 12 } = {}) {
+export function createMasterCeiling(ctx, { gain = 0.88, threshold = -2.2, knee = 7.0, ratio = 10 } = {}) {
+  const sr = clamp(Number(ctx.sampleRate) || 44100, 8000, 192000);
+  const nyq = Math.min(20000, sr * 0.45);
+
   const input = ctx.createGain();
   input.gain.value = clamp(gain, 0, 1.5);
 
+  // 1. Clean 20 Hz DC & sub-sonic blocker
   const dc = ctx.createBiquadFilter();
   dc.type = 'highpass';
-  dc.frequency.value = 22;
+  dc.frequency.value = 20;
   dc.Q.value = 0.707;
 
+  // 2. Subtle tactile low-end weight (+1.8 dB under 115 Hz — translates punch to laptop/iPad speakers)
+  const lowWarmth = ctx.createBiquadFilter();
+  lowWarmth.type = 'lowshelf';
+  lowWarmth.frequency.value = 115;
+  lowWarmth.gain.value = 1.8;
+
+  // 3. Gentle boxiness/mud scoop (-1.6 dB at 300 Hz) so reverb tails & explosions stay clean
+  const mudScoop = ctx.createBiquadFilter();
+  mudScoop.type = 'peaking';
+  mudScoop.frequency.value = 300;
+  mudScoop.Q.value = 0.85;
+  mudScoop.gain.value = -1.6;
+
+  // 4. Tactile presence clarity (+1.5 dB at 2.4 kHz) + gentle de-harsh rolloff above 13.5 kHz
+  const presence = ctx.createBiquadFilter();
+  presence.type = 'peaking';
+  presence.frequency.value = 2400;
+  presence.Q.value = 0.75;
+  presence.gain.value = 1.5;
+
+  const airTame = ctx.createBiquadFilter();
+  airTame.type = 'lowpass';
+  airTame.frequency.value = Math.min(13800, nyq);
+  airTame.Q.value = 0.55;
+
+  // 5. Warm gentle analog tape/console saturation (rounds transients musically, adds rich harmonics)
+  const tape = ctx.createWaveShaper();
+  tape.curve = makeSaturatorCurve(1.22, 1024, 0.03);
+  tape.oversample = '2x';
+
+  // 5b. Post-saturation 20 Hz DC blocker (eliminates any even-harmonic rectification DC offset on sustained roars/explosions!)
+  const postDc = ctx.createBiquadFilter();
+  postDc.type = 'highpass';
+  postDc.frequency.value = 20;
+  postDc.Q.value = 0.707;
+
+  // 6. Smooth safety limiter (catches loud weapon slams without pumping ambience)
   const lim = ctx.createDynamicsCompressor();
   lim.threshold.value = clamp(threshold, -24, 0);
   lim.knee.value = clamp(knee, 0, 30);
   lim.ratio.value = clamp(ratio, 1, 20);
-  lim.attack.value = 0.002;
-  lim.release.value = 0.16;
+  lim.attack.value = 0.0015;
+  lim.release.value = 0.14;
 
+  // 7. C1-smooth transparent safety ceiling (guaranteed < 0 dBFS, zero digital hard-clip)
   const clip = ctx.createWaveShaper();
-  clip.curve = makeCeilingCurve();
+  clip.curve = makeCeilingCurve(0.90, 0.985, 2048);
   clip.oversample = 'none';
 
-  input.connect(dc).connect(lim).connect(clip);
+  input
+    .connect(dc)
+    .connect(lowWarmth)
+    .connect(mudScoop)
+    .connect(presence)
+    .connect(airTame)
+    .connect(tape)
+    .connect(postDc)
+    .connect(lim)
+    .connect(clip);
+
   return {
     input,
     output: clip,
     gain: input.gain,
     dispose() {
-      try { input.disconnect(); dc.disconnect(); lim.disconnect(); clip.disconnect(); } catch {}
+      try {
+        input.disconnect(); dc.disconnect(); lowWarmth.disconnect();
+        mudScoop.disconnect(); presence.disconnect(); airTame.disconnect();
+        tape.disconnect(); postDc.disconnect(); lim.disconnect(); clip.disconnect();
+      } catch {}
     },
   };
 }
@@ -272,6 +352,8 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     return {
       play: () => false,
       setListener: () => {},
+      setRoomSize: () => {},
+      setAcousticProfile: () => {},
       computeSpatial: () => ({ pan: 0, lp: null, gain: 1, dist: 0, roomBoost: 0, from: [0, null] }),
       setUnderwater: () => {},
       setMaxVoices: () => {},
@@ -332,9 +414,58 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     return input;
   }
 
-  const baseGain = clamp(options.gain ?? 0.48, 0.05, 1.2);
-  const roomBus = conditionedBus(dest, 22, 8200, baseGain);
-  const closeBus = directDest ? conditionedBus(directDest, 48, 7400, baseGain * 1.06) : roomBus;
+  const baseGain = clamp(options.gain ?? 0.66, 0.05, 1.4);
+  const roomBus = conditionedBus(dest, 20, 11800, baseGain);
+  const closeBus = directDest ? conditionedBus(directDest, 34, 13200, baseGain * 1.12) : roomBus;
+
+  // Dynamic physically-based PBR ray-traced room geometry for authentic wall reflections
+  let roomSize = 16; // metres (3 = pipe/corridor, 16 = tiled hall, 60+ = vast cavern)
+  let roomSoft = 0.06;
+  const pbrProfile = {
+    roomSize: 16,
+    absorb: 0.06,
+    enclosure: 0.82,
+    open: 0,
+    hfCutHz: 7800,
+    metalRing: 0.08,
+    brightness: 0.82,
+    taps: [],
+  };
+  let hasLiveProbe = false;
+
+  function setRoomSize(size = 16, soft = 0.06) {
+    if (Number.isFinite(Number(size))) roomSize = clamp(Number(size), 3, 90);
+    if (Number.isFinite(Number(soft))) roomSoft = clamp(Number(soft), 0, 1);
+    if (!hasLiveProbe) {
+      pbrProfile.roomSize = roomSize;
+      pbrProfile.absorb = roomSoft;
+      pbrProfile.hfCutHz = clamp(1200 + 8600 * Math.pow(1 - roomSoft, 1.4), 1000, 10800);
+      pbrProfile.brightness = 1 - roomSoft;
+    }
+  }
+
+  // Feed real-time ray-traced probe from room-sound (`walls: [[dist, absorb, dx, dy, dz, matId?]]`)
+  function setAcousticProfile(probeData, right = null) {
+    if (!probeData || typeof probeData !== 'object') {
+      hasLiveProbe = false;
+      return;
+    }
+    analyzeRaytracedProbe(probeData, right || listenerRight, pbrProfile);
+    roomSize = pbrProfile.roomSize;
+    roomSoft = pbrProfile.absorb;
+    hasLiveProbe = pbrProfile.taps.length > 0;
+  }
+
+  // Round-robin state per cue so consecutive footsteps, shots, clicks NEVER repeat the same variant
+  const rrMap = new Map();
+  let footSide = 1;
+  function nextRR(key, count = 6) {
+    const prev = rrMap.get(key) ?? -1;
+    let idx = (prev + 1 + Math.floor(rng() * Math.max(1, count - 2))) % count;
+    if (idx === prev) idx = (prev + 1) % count;
+    rrMap.set(key, idx);
+    return idx;
+  }
 
   let underwaterDepth = 0;
   function setUnderwater(depth = 0) {
@@ -484,9 +615,12 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
   }
 
   let spatialAt = null; // [pan, lowpassCutoff, roomBoost?]
-  function makeBus(t, vol, voice, roomSend = null) {
+  // makeBus supports:
+  //   - legacy roomSend (0..1): proportional split between closeBus & roomBus
+  //   - opts { directGain, roomGain }: independent close punch + hot chamber reverb send (for loud realistic weapons!)
+  function makeBus(t, vol, voice, roomSend = null, opts = null) {
     const bus = ctx.createGain();
-    bus.gain.setValueAtTime(clamp(vol, 0, 1), safeT(t));
+    bus.gain.setValueAtTime(clamp(vol, 0, 1.6), safeT(t));
     let tail = bus;
     let roomBoost = 0;
     if (spatialAt && Array.isArray(spatialAt)) {
@@ -507,16 +641,26 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
         voice.nodes.push(p);
       }
       if (Number.isFinite(Number(spatialAt[2]))) {
-        roomBoost = clamp(Number(spatialAt[2]), 0, 0.4);
+        roomBoost = clamp(Number(spatialAt[2]), 0, 0.45);
       }
     }
-    if (roomSend == null || !directDest) {
+    if (opts && (opts.directGain != null || opts.roomGain != null) && directDest) {
+      const loc = ctx.createGain();
+      const rm = ctx.createGain();
+      loc.gain.value = clamp(opts.directGain ?? 1.0, 0, 2.0);
+      rm.gain.value = clamp((opts.roomGain ?? 0.6) + roomBoost, 0, 2.0);
+      tail.connect(loc);
+      loc.connect(closeBus);
+      tail.connect(rm);
+      rm.connect(roomBus);
+      voice.nodes.push(loc, rm);
+    } else if (roomSend == null || !directDest) {
       tail.connect(roomBus);
     } else {
       const send = clamp(roomSend + roomBoost, 0, 1);
       const loc = ctx.createGain();
       const rm = ctx.createGain();
-      loc.gain.value = 1 - send;
+      loc.gain.value = 1 - send * 0.65;
       rm.gain.value = send;
       tail.connect(loc);
       loc.connect(closeBus);
@@ -526,6 +670,19 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     }
     voice.nodes.push(bus);
     return bus;
+  }
+
+  // Optional stereo micro-panner helper for realistic stereo width (gracefully bypasses on Safari w/o StereoPanner)
+  function connectMaybePan(node, bus, pan, t, voice) {
+    if (pan != null && Math.abs(pan) > 0.005 && ctx.createStereoPanner) {
+      const p = ctx.createStereoPanner();
+      p.pan.setValueAtTime(clamp(pan, -0.95, 0.95), safeT(t));
+      node.connect(p);
+      p.connect(bus);
+      voice.nodes.push(p);
+    } else {
+      node.connect(bus);
+    }
   }
 
   function playNoise(buf, t, opts, bus, voice) {
@@ -558,7 +715,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
 
     src.connect(f);
     tail.connect(g);
-    g.connect(bus);
+    connectMaybePan(g, bus, opts.pan, t0, voice);
 
     const dur = buf.duration || 1;
     const off = rng() * Math.max(0.01, dur - 0.12);
@@ -597,7 +754,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       osc.connect(g);
     }
 
-    g.connect(bus);
+    connectMaybePan(g, bus, opts.pan, t0, voice);
     osc.start(t0);
     osc.stop(end + 0.015);
     voice.nodes.push(osc, g);
@@ -638,7 +795,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     mod.connect(modG);
     modG.connect(car.frequency);
     car.connect(g);
-    g.connect(bus);
+    connectMaybePan(g, bus, opts.pan, t0, voice);
 
     car.start(t0);
     mod.start(t0);
@@ -662,11 +819,109 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
         atk: m.atk ?? 0.002,
         dec: m.dec,
         gain: m.g,
+        pan: m.pan,
         exp: m.exp !== false,
       }, bus, voice);
       if (end > maxEnd) maxEnd = end;
     }
     return maxEnd;
+  }
+
+  // Real-life physically-based ray-traced PBR wall-reflection slapbacks + tiled chamber bloom tail!
+  // Uses live ray-traced wall distances (dt = 2d/343), stereo wall directions, and per-wall PBR material
+  // brightness (glazed tile = crisp 10 kHz slap; steel = metallic modal shimmer; wood = warm; carpet = soft!).
+  function playChamberEcho(t, opts, bus, voice) {
+    const refl = clamp(1 - roomSoft * 0.72, 0.20, 1.0);
+    const scale = clamp(Math.pow(roomSize / 16, 0.52), 0.45, 2.35);
+    const level = (opts.gain ?? 0.36) * refl;
+    if (level < 0.02) return;
+    const tapsWanted = opts.taps ?? 4;
+    const baseCut = Math.min(opts.cut ?? 4400, pbrProfile.hfCutHz);
+    const baseDec = (opts.dec ?? 0.18) * (0.72 + 0.48 * scale);
+    const side0 = rng() < 0.5 ? -1 : 1;
+    const buf = opts.buf || bufs.pink;
+
+    if (hasLiveProbe && pbrProfile.taps.length > 0) {
+      const n = Math.min(tapsWanted, pbrProfile.taps.length);
+      for (let i = 0; i < n; i++) {
+        const tap = pbrProfile.taps[i];
+        const dt = Math.max(0.012, tap.dt * r(0.95, 1.05));
+        const g = level * clamp(tap.gain * 1.45, 0.14, 1.15) * Math.pow(0.76, i);
+        const cut = safeF(Math.min(opts.cut ?? 6400, tap.hfCut) * Math.pow(0.72, i));
+        const dec = baseDec * (0.85 + i * 0.36);
+        playNoise(buf, t + dt, {
+          filter: 'bandpass',
+          freq: cut,
+          freqEnd: Math.max(180, cut * 0.34),
+          freqDur: dec,
+          q: 0.72 + (tap.metal || 0) * 1.4 + i * 0.12,
+          atk: 0.003 + i * 0.003,
+          dec,
+          gain: g,
+          pan: tap.pan,
+        }, bus, voice);
+      }
+      // Subtle metallic wall modal ring if ray-traced walls are brushed steel/grate
+      if (pbrProfile.metalRing > 0.22 && level > 0.18) {
+        playFM(t + 0.026, {
+          freq: jit(920, 0.09),
+          ratio: 2.42,
+          index: 280,
+          indexDur: 0.055,
+          atk: 0.006,
+          dec: 0.14,
+          gain: level * pbrProfile.metalRing * 0.16,
+          pan: side0 * 0.42,
+        }, bus, voice);
+      }
+    } else {
+      const times = [0.026, 0.062, 0.118, 0.194, 0.295];
+      const pans = [0.62, -0.68, 0.48, -0.54, 0.32];
+      for (let i = 0; i < Math.min(tapsWanted, times.length); i++) {
+        const dt = times[i] * scale * r(0.92, 1.10);
+        const g = level * Math.pow(0.66, i) * r(0.90, 1.10);
+        const cut = safeF(baseCut * Math.pow(0.62, i) * (1 - roomSoft * 0.42));
+        const dec = baseDec * (1 + i * 0.40);
+        playNoise(buf, t + dt, {
+          filter: 'bandpass',
+          freq: cut,
+          freqEnd: Math.max(170, cut * 0.36),
+          freqDur: dec,
+          q: 0.72 + i * 0.14,
+          atk: 0.003 + i * 0.004,
+          dec,
+          gain: g,
+          pan: side0 * pans[i],
+        }, bus, voice);
+      }
+    }
+    // Deep reverberant chamber tail swell (stereo-spread across opposite walls)
+    if (opts.hallTail) {
+      const tailDur = clamp((opts.tailDur ?? 0.65) * (0.72 + 0.44 * scale) * (1 - roomSoft * 0.38), 0.26, 1.55);
+      const tailCut = safeF(Math.min(opts.tailCut ?? 1150, pbrProfile.hfCutHz * 0.45));
+      playNoise(bufs.brown, t + 0.042 * scale, {
+        filter: 'lowpass',
+        freq: tailCut,
+        freqEnd: 135,
+        freqDur: tailDur,
+        q: 0.65,
+        atk: 0.022,
+        dec: tailDur,
+        gain: level * (opts.hallTailGain ?? 0.72),
+        pan: -side0 * 0.34,
+      }, bus, voice);
+      playNoise(bufs.pink, t + 0.058 * scale, {
+        filter: 'bandpass',
+        freq: safeF(tailCut * 1.45),
+        freqEnd: 260,
+        freqDur: tailDur * 0.85,
+        q: 0.85,
+        atk: 0.030,
+        dec: tailDur * 0.88,
+        gain: level * (opts.hallTailGain ?? 0.72) * 0.52 * pbrProfile.brightness,
+        pan: side0 * 0.38,
+      }, bus, voice);
+    }
   }
 
   // Dual-formant glottal + breath + false-cord vocal synthesizer (monsters, bosses, groans, pain)
@@ -732,7 +987,18 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       : envAR(vGain, t0, opts.atk ?? 0.04, opts.dec ?? dur, opts.gain ?? 0.45, opts.exp !== false);
 
     f1G.connect(vGain); f2G.connect(vGain);
-    vGain.connect(bus);
+    if (opts.F3) {
+      const f3 = ctx.createBiquadFilter();
+      f3.type = 'bandpass';
+      rampFreq(f3.frequency, t0, opts.F3, { freqPts: opts.F3Pts, freqEnd: opts.F3End, freqDur: dur }, dur);
+      f3.Q.setValueAtTime(clamp(opts.Q3 || 5.0, 0.5, 16), t0);
+      const f3G = ctx.createGain();
+      f3G.gain.setValueAtTime(opts.g3 ?? 0.24, t0);
+      sawG.connect(f3); breathG.connect(f3);
+      f3.connect(f3G); f3G.connect(vGain);
+      voice.nodes.push(f3, f3G);
+    }
+    connectMaybePan(vGain, bus, opts.pan, t0, voice);
 
     if (opts.rattleDepth) {
       const rat = ctx.createOscillator();
@@ -760,21 +1026,28 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     return end;
   }
 
-  // Minnaert rising bubble cluster (authentic physics of air cavities oscillating in water)
-  function playBubbles(t, count, fLo, fHi, span, gain, bus, voice) {
-    const n = clamp(count | 0, 1, 6);
+  // Physically modeled multi-bubble Minnaert chirp cluster (ascending f(t) = f0*(1 + k*t) with Poisson timing & stereo spread)
+  function playBubbles(t, count, fLo, fHi, span, gain, bus, voice, stereoSpread = 0.48) {
+    const n = clamp(count | 0, 1, 10);
+    let cursor = t + r(0.006, 0.018);
+    const meanGap = span / (n + 0.5);
     for (let i = 0; i < n; i++) {
-      const dt = t + (i === 0 ? r(0.008, 0.022) : r(0.02, span));
+      if (i > 0) {
+        // Exponential / Poisson inter-arrival timing for natural irregular bubble bursts
+        cursor += Math.min(span * 0.55, -Math.log(Math.max(0.05, rng())) * meanGap * 0.72);
+      }
       const f0 = r(fLo, fHi);
-      const d = r(0.024, 0.056);
-      playTone(dt, {
+      const d = r(0.022, 0.058);
+      const pan = stereoSpread > 0 ? r(-stereoSpread, stereoSpread) : 0;
+      playTone(cursor, {
         type: 'sine',
         freq: f0,
-        freqEnd: Math.min(2800, f0 * r(1.38, 1.78)),
-        freqDur: d * 1.45,
+        freqEnd: Math.min(3400, f0 * r(1.42, 1.88)),
+        freqDur: d * 1.35,
         atk: 0.002,
         dec: d,
-        gain: gain * r(0.55, 1.05),
+        gain: gain * r(0.55, 1.10),
+        pan,
       }, bus, voice);
     }
   }
@@ -793,76 +1066,120 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     }, bus, voice);
   }
 
-  // Physically decaying bouncing debris/shell casing
-  function scatter(t, freq, gain, bus, voice) {
+  // Physically decaying bouncing debris/shell casing with stereo spread
+  function scatter(t, freq, gain, bus, voice, pan = 0) {
     const pts = [];
-    let dt = 0, flight = r(0.068, 0.102), level = gain;
-    const rebound = r(0.54, 0.70);
+    let dt = 0, flight = r(0.064, 0.098), level = gain;
+    const rebound = r(0.55, 0.70);
     for (let i = 0; i < 4; i++) {
-      const end = dt + Math.min(0.045, flight * 0.94);
-      pts.push([dt + 0.002, level], [dt + 0.008, level * 0.32], [end, 0]);
+      const end = dt + Math.min(0.042, flight * 0.92);
+      pts.push([dt + 0.002, level], [dt + 0.007, level * 0.30], [end, 0]);
       dt += flight;
       flight *= rebound;
-      level *= rebound * r(0.82, 1.02);
+      level *= rebound * r(0.84, 1.04);
     }
-    playNoise(bufs.white, t, { filter: 'bandpass', freq, q: 2.5, pts }, bus, voice);
-    playTone(t, { freq: freq * r(0.66, 0.82), pts: pts.map(([s, g]) => [s, g * 0.24]) }, bus, voice);
+    const p = pan || r(-0.42, 0.42);
+    playNoise(bufs.crackle, t, { filter: 'bandpass', freq, q: 2.8, pts, pan: p }, bus, voice);
+    playTone(t, { freq: freq * r(0.68, 0.84), pts: pts.map(([s, g]) => [s, g * 0.28]), pan: p }, bus, voice);
+    playTone(t, { freq: freq * r(1.18, 1.38), pts: pts.map(([s, g]) => [s, g * 0.14]), pan: p * 0.8 }, bus, voice);
   }
 
   let nextBrass = 0;
   function brassCasing(t, vol, bus, voice) {
-    if (vol < 0.7 || t < nextBrass) return;
-    nextBrass = t + 0.24;
-    scatter(t + r(0.26, 0.39), jit(3600, 0.14), 0.10, bus, voice);
+    if (vol < 0.65 || t < nextBrass) return;
+    nextBrass = t + 0.22;
+    const drop = t + r(0.28, 0.42);
+    // Distinct 3-bounce hollow brass casing ping panned slightly right (ejection port side!)
+    const fBase = jit(3950, 0.10);
+    scatter(drop, fBase, 0.16, bus, voice, r(0.28, 0.56));
+    playModal(drop, [
+      { f: fBase * 0.82, dec: 0.042, g: 0.09, pan: 0.42 },
+      { f: fBase * 1.48, dec: 0.026, g: 0.06, pan: 0.46 },
+    ], bus, voice);
   }
 
-  // --- Weapons: layered transient crack + harmonic overtone punch + mechanical bolt/shell + room tail ---
+  // --- Weapons: VERY, VERY LOUD, CLOSE, VISCERAL & REALISTIC + PBR RAY-TRACED CHAMBER ECHOES ---
+  // Uses independent close direct punch (1.40..1.65x) + hot chamber reverb send (1.10..1.45x) +
+  // 4-5 discrete stereo wall-reflection slapbacks so firing inside a tiled hall or stone cavern BOOMS like real life!
   function discharge(t, vol, kind, voice) {
-    const roomSend = [0.24, 0.34, 0.22, 0.40][kind] ?? 0.26;
-    const bus = makeBus(t, vol, voice, roomSend);
+    const vIdx = nextRR(`gun${kind}`, 4);
+    const toneShift = [0.96, 1.0, 1.05, 0.92][vIdx];
     if (kind === 0) {
-      // Pistol / Old Pistol: crisp supersonic snap + punchy chamber pop + metallic overtone punch + slide snap + brass
-      playNoise(bufs.white, t, { filter: 'highpass', freq: jit(1450, 0.08), atk: 0.001, dec: 0.018, gain: 0.56 }, bus, voice);
-      playTone(t, { type: 'triangle', freq: jit(205, 0.06), freqEnd: 42, freqDur: 0.052, atk: 0.001, dec: 0.078, gain: 0.68 }, bus, voice);
-      playTone(t, { type: 'sawtooth', freq: jit(410, 0.06), freqEnd: 118, freqDur: 0.032, filter: 'bandpass', filterFreq: jit(920, 0.08), filterQ: 1.8, atk: 0.001, dec: 0.038, gain: 0.22 }, bus, voice);
-      playNoise(bufs.white, t, { filter: 'bandpass', freq: jit(2050, 0.09), freqEnd: 460, freqDur: 0.068, q: 0.82, atk: 0.002, dec: 0.072, gain: 0.70 }, bus, voice);
-      playNoise(bufs.pink, t + 0.002, { filter: 'lowpass', freq: jit(1680, 0.08), freqEnd: 230, freqDur: 0.13, atk: 0.002, dec: 0.145, gain: 0.60 }, bus, voice);
-      playFM(t + r(0.030, 0.042), { freq: jit(690, 0.07), ratio: 2.74, index: 760, indexDur: 0.018, atk: 0.002, dec: 0.034, gain: 0.18 }, bus, voice);
+      // Pistol: razor 2.5ms supersonic gunpowder crack + chest sub-punch + hot barrel bark + 3-mode metallic slide clack + PBR chamber echo + brass
+      const bus = makeBus(t, vol, voice, null, { directGain: 1.48, roomGain: 1.15 });
+      // 1. Razor 2.5ms gunpowder impulse snap (present & crisp on laptop/iPad/headphones)
+      playNoise(bufs.gunpowder, t, { filter: 'bandpass', freq: jit(2650 * toneShift, 0.07), freqEnd: 820, freqDur: 0.032, q: 0.72, atk: 0.001, dec: 0.036, gain: 1.12 }, bus, voice);
+      playNoise(bufs.white, t, { filter: 'highpass', freq: jit(1850, 0.07), atk: 0.001, dec: 0.014, gain: 0.72 }, bus, voice);
+      // 2. Heavy chest-thumping low-end punch (135 -> 40 Hz) + saturated barrel bark
+      playTone(t, { type: 'triangle', freq: jit(138 * toneShift, 0.05), freqEnd: 38, freqDur: 0.068, atk: 0.001, dec: 0.095, gain: 0.96 }, bus, voice);
+      playTone(t, { type: 'sawtooth', freq: jit(370 * toneShift, 0.05), freqEnd: 112, freqDur: 0.042, filter: 'bandpass', filterFreq: jit(1180, 0.07), filterQ: 1.35, atk: 0.001, dec: 0.052, gain: 0.56 }, bus, voice);
+      // 3. Muzzle pressure blast wave
+      playNoise(bufs.pink, t + 0.002, { filter: 'lowpass', freq: jit(2800, 0.07), freqEnd: 290, freqDur: 0.14, atk: 0.002, dec: 0.16, gain: 0.92 }, bus, voice);
+      // 4. Crisp 3-mode metallic slide/chamber clack (1.4 kHz / 3.1 kHz / 5.6 kHz)
+      const slideT = t + r(0.026, 0.038);
+      playModal(slideT, [
+        { f: jit(1440, 0.05), dec: 0.028, g: 0.28, pan: 0.12 },
+        { f: jit(3140, 0.05), dec: 0.020, g: 0.22, pan: 0.16 },
+        { f: jit(5580, 0.05), dec: 0.012, g: 0.14, pan: 0.18 },
+      ], bus, voice);
+      playFM(slideT, { freq: jit(740, 0.06), ratio: 2.74, index: 780, indexDur: 0.016, atk: 0.001, dec: 0.030, gain: 0.26, pan: 0.14 }, bus, voice);
+      // 5. Real-life stereo PBR wall slapbacks + cavernous hall bloom
+      playChamberEcho(t, { gain: 0.56, taps: 4, cut: 4800, dec: 0.19, hallTail: true, tailDur: 0.64, tailCut: 1350, hallTailGain: 0.76, buf: bufs.pink }, bus, voice);
       brassCasing(t, vol, bus, voice);
     } else if (kind === 1) {
-      // Heavy Rifle / Shotgun: thunderous chest boom + harmonic barrel punch + wide wave + mechanical bolt/pump rack
-      playNoise(bufs.white, t, { filter: 'highpass', freq: jit(1100, 0.08), atk: 0.001, dec: 0.025, gain: 0.62 }, bus, voice);
-      playTone(t, { type: 'sine', freq: jit(142, 0.06), freqEnd: 28, freqDur: 0.14, atk: 0.001, dec: 0.21, gain: 0.84 }, bus, voice);
-      playTone(t, { type: 'sawtooth', freq: jit(284, 0.06), freqEnd: 68, freqDur: 0.065, filter: 'lowpass', filterFreq: 980, filterQ: 1.5, atk: 0.001, dec: 0.082, gain: 0.28 }, bus, voice);
-      playNoise(bufs.pink, t, { filter: 'lowpass', freq: jit(2400, 0.08), freqEnd: 195, freqDur: 0.28, atk: 0.002, dec: 0.32, gain: 0.86 }, bus, voice);
-      playNoise(bufs.white, t + 0.004, { filter: 'bandpass', freq: jit(1240, 0.09), freqEnd: 320, freqDur: 0.13, q: 0.78, atk: 0.002, dec: 0.14, gain: 0.50 }, bus, voice);
-      playFM(t + 0.003, { freq: jit(235, 0.07), ratio: 2.28, index: 290, indexDur: 0.048, atk: 0.002, dec: 0.095, gain: 0.22 }, bus, voice);
-      const p1 = t + r(0.26, 0.30);
-      const p2 = p1 + r(0.12, 0.15);
-      playNoise(bufs.crackle, p1, { filter: 'bandpass', freq: jit(1350, 0.08), q: 2.2, atk: 0.002, dec: 0.042, gain: 0.20 }, bus, voice);
-      playFM(p2, { freq: jit(510, 0.07), ratio: 2.66, index: 560, indexDur: 0.022, atk: 0.002, dec: 0.040, gain: 0.19 }, bus, voice);
-      brassCasing(t + 0.12, vol, bus, voice);
-    } else if (kind === 2) {
-      // Rapid Auto / SMG: lean, tight bolt snap + crisp supersonic overtone bark
-      playTone(t, { type: 'triangle', freq: jit(890, 0.09), freqEnd: 310, freqDur: 0.015, atk: 0.001, dec: 0.020, gain: 0.25 }, bus, voice);
-      playTone(t + 0.002, { type: 'triangle', freq: jit(192, 0.07), freqEnd: 52, freqDur: 0.042, atk: 0.001, dec: 0.058, gain: 0.62 }, bus, voice);
-      playTone(t + 0.002, { type: 'sawtooth', freq: jit(385, 0.07), freqEnd: 120, freqDur: 0.028, filter: 'bandpass', filterFreq: 1120, filterQ: 1.6, atk: 0.001, dec: 0.032, gain: 0.18 }, bus, voice);
-      playNoise(bufs.white, t + 0.002, { filter: 'bandpass', freq: jit(1720, 0.10), freqEnd: 400, freqDur: 0.068, q: 0.90, atk: 0.002, dec: 0.074, gain: 0.64 }, bus, voice);
-      playNoise(bufs.crackle, t + 0.002, { filter: 'bandpass', freq: jit(2250, 0.10), q: 1.6, atk: 0.002, dec: 0.024, gain: 0.26 }, bus, voice);
-    } else {
-      // Stick Grenade Launch / Heavy Cannon: breech/pin clank + deep mortar punch + resonant tube overtone
-      playFM(t, { freq: jit(195, 0.06), ratio: 2.74, index: 360, indexDur: 0.036, atk: 0.002, dec: 0.072, gain: 0.30 }, bus, voice);
-      playTone(t + 0.004, { type: 'sine', freq: jit(102, 0.06), freqEnd: 24, freqDur: 0.25, atk: 0.003, dec: 0.32, gain: 0.84 }, bus, voice);
-      playNoise(bufs.brown, t + 0.004, { filter: 'lowpass', freq: jit(1100, 0.08), freqEnd: 135, freqDur: 0.38, atk: 0.004, dec: 0.45, gain: 0.86 }, bus, voice);
-      playNoise(bufs.pink, t + 0.012, {
-        filter: 'bandpass', freq: jit(560, 0.08),
-        freqPts: [[0.06, jit(1180, 0.08)], [0.35, jit(240, 0.08)]],
-        q: 1.45, pts: [[0.018, 0.36], [0.09, 0.44], [0.37, 0]],
-      }, bus, voice);
-      playModal(t + 0.008, [
-        { f: jit(158, 0.06), dec: 0.20, g: 0.22 },
-        { f: jit(348, 0.07), dec: 0.12, g: 0.12 },
+      // Heavy Rifle / Shotgun: THUNDEROUS DOOM/Half-Life close cannon slam + wide supersonic blast + bolt/pump rack + massive chamber echoes!
+      const bus = makeBus(t, vol, voice, null, { directGain: 1.62, roomGain: 1.40 });
+      // 1. Blistering 3ms gunpowder shockwave crack
+      playNoise(bufs.gunpowder, t, { filter: 'bandpass', freq: jit(2200 * toneShift, 0.07), freqEnd: 540, freqDur: 0.055, q: 0.65, atk: 0.001, dec: 0.062, gain: 1.25 }, bus, voice);
+      playNoise(bufs.white, t, { filter: 'highpass', freq: jit(1500, 0.07), atk: 0.001, dec: 0.022, gain: 0.82 }, bus, voice);
+      // 2. Massive chest-slamming sub punch (124 -> 26 Hz) + hot harmonic barrel roar
+      playTone(t, { type: 'sine', freq: jit(124 * toneShift, 0.05), freqEnd: 26, freqDur: 0.16, atk: 0.001, dec: 0.24, gain: 1.15 }, bus, voice);
+      playTone(t, { type: 'sawtooth', freq: jit(295 * toneShift, 0.05), freqEnd: 74, freqDur: 0.078, filter: 'lowpass', filterFreq: 1450, filterQ: 1.2, atk: 0.001, dec: 0.095, gain: 0.64 }, bus, voice);
+      // 3. Stereo-widened muzzle boom wave
+      playNoise(bufs.pink, t, { filter: 'lowpass', freq: jit(3200, 0.07), freqEnd: 210, freqDur: 0.28, atk: 0.002, dec: 0.34, gain: 1.08, pan: -0.10 }, bus, voice);
+      playNoise(bufs.gunpowder, t + 0.003, { filter: 'bandpass', freq: jit(1420, 0.08), freqEnd: 340, freqDur: 0.14, q: 0.72, atk: 0.002, dec: 0.15, gain: 0.78, pan: 0.10 }, bus, voice);
+      // 4. Heavy steel chamber bolt / pump action rack (distinct metallic modes)
+      const p1 = t + r(0.24, 0.28);
+      const p2 = p1 + r(0.11, 0.14);
+      playNoise(bufs.crackle, p1, { filter: 'bandpass', freq: jit(1620, 0.07), q: 2.2, atk: 0.002, dec: 0.042, gain: 0.36, pan: 0.15 }, bus, voice);
+      playModal(p2, [
+        { f: jit(1380, 0.05), dec: 0.036, g: 0.32, pan: 0.18 },
+        { f: jit(3080, 0.05), dec: 0.024, g: 0.24, pan: 0.20 },
+        { f: jit(5420, 0.05), dec: 0.014, g: 0.16, pan: 0.22 },
       ], bus, voice);
+      playFM(p2, { freq: jit(540, 0.06), ratio: 2.66, index: 620, indexDur: 0.022, atk: 0.002, dec: 0.045, gain: 0.30, pan: 0.16 }, bus, voice);
+      // 5. Huge 5-tap PBR chamber echo blast bouncing down tiled halls
+      playChamberEcho(t, { gain: 0.74, taps: 5, cut: 5200, dec: 0.24, hallTail: true, tailDur: 0.88, tailCut: 1500, hallTailGain: 0.90, buf: bufs.pink }, bus, voice);
+      brassCasing(t + 0.10, vol, bus, voice);
+    } else if (kind === 2) {
+      // Old Pistol / Rapid Auto: vicious tight gunpowder bark + crisp mechanical action + snappy chamber slapback
+      const bus = makeBus(t, vol, voice, null, { directGain: 1.44, roomGain: 1.05 });
+      playNoise(bufs.gunpowder, t, { filter: 'bandpass', freq: jit(2450 * toneShift, 0.08), freqEnd: 680, freqDur: 0.038, q: 0.78, atk: 0.001, dec: 0.044, gain: 1.08 }, bus, voice);
+      playNoise(bufs.white, t, { filter: 'highpass', freq: jit(1950, 0.08), atk: 0.001, dec: 0.014, gain: 0.68 }, bus, voice);
+      playTone(t, { type: 'triangle', freq: jit(156 * toneShift, 0.06), freqEnd: 46, freqDur: 0.052, atk: 0.001, dec: 0.072, gain: 0.92 }, bus, voice);
+      playTone(t, { type: 'sawtooth', freq: jit(420 * toneShift, 0.06), freqEnd: 128, freqDur: 0.032, filter: 'bandpass', filterFreq: 1320, filterQ: 1.4, atk: 0.001, dec: 0.040, gain: 0.48 }, bus, voice);
+      playModal(t + 0.022, [
+        { f: jit(1520, 0.06), dec: 0.022, g: 0.24, pan: 0.12 },
+        { f: jit(3280, 0.06), dec: 0.015, g: 0.18, pan: 0.16 },
+      ], bus, voice);
+      playChamberEcho(t, { gain: 0.48, taps: 4, cut: 4400, dec: 0.16, hallTail: true, tailDur: 0.52, tailCut: 1200, hallTailGain: 0.65 }, bus, voice);
+      brassCasing(t, vol, bus, voice);
+    } else {
+      // Stick Grenade Launch / Heavy Cannon: steel pin/breech clank + deep chest mortar thump + pressurized launch + chamber boom
+      const bus = makeBus(t, vol, voice, null, { directGain: 1.54, roomGain: 1.32 });
+      playModal(t, [
+        { f: jit(1460, 0.05), dec: 0.035, g: 0.28 },
+        { f: jit(3120, 0.05), dec: 0.022, g: 0.20 },
+      ], bus, voice);
+      playFM(t, { freq: jit(215 * toneShift, 0.06), ratio: 2.74, index: 420, indexDur: 0.038, atk: 0.002, dec: 0.075, gain: 0.42 }, bus, voice);
+      playTone(t + 0.003, { type: 'sine', freq: jit(106 * toneShift, 0.05), freqEnd: 23, freqDur: 0.26, atk: 0.002, dec: 0.34, gain: 1.12 }, bus, voice);
+      playNoise(bufs.gunpowder, t + 0.003, { filter: 'lowpass', freq: jit(1650, 0.08), freqEnd: 160, freqDur: 0.32, atk: 0.003, dec: 0.38, gain: 1.05 }, bus, voice);
+      playNoise(bufs.pink, t + 0.012, {
+        filter: 'bandpass', freq: jit(640, 0.08),
+        freqPts: [[0.06, jit(1420, 0.08)], [0.34, jit(260, 0.08)]],
+        q: 1.35, pts: [[0.016, 0.54], [0.09, 0.62], [0.36, 0]],
+      }, bus, voice);
+      playChamberEcho(t, { gain: 0.66, taps: 4, cut: 3600, dec: 0.24, hallTail: true, tailDur: 0.80, tailCut: 1100, hallTailGain: 0.84 }, bus, voice);
     }
   }
 
@@ -875,215 +1192,343 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     gun3(t, vol, v) { discharge(t, vol, 3, v); },
 
     grenade_pin(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.16);
-      // Cotter pin ring tug + steel spoon spring fly-off ping
-      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(2600, 0.08), q: 3.2, atk: 0.002, dec: 0.032, gain: 0.26 }, bus, v);
-      playFM(t + 0.018, { freq: jit(1480, 0.07), ratio: 2.38, index: 920, indexDur: 0.025, atk: 0.002, dec: 0.095, gain: 0.28 }, bus, v);
-      playModal(t + 0.075, [
-        { f: jit(2450, 0.06), dec: 0.11, g: 0.18 },
-        { f: jit(3820, 0.06), dec: 0.065, g: 0.10 },
+      const bus = makeBus(t, vol, v, null, { directGain: 1.15, roomGain: 0.32 });
+      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(2650, 0.08), q: 3.0, atk: 0.002, dec: 0.032, gain: 0.36 }, bus, v);
+      playFM(t + 0.016, { freq: jit(1520, 0.07), ratio: 2.38, index: 920, indexDur: 0.025, atk: 0.002, dec: 0.095, gain: 0.38 }, bus, v);
+      playModal(t + 0.072, [
+        { f: jit(2480, 0.06), dec: 0.11, g: 0.24, pan: 0.14 },
+        { f: jit(3860, 0.06), dec: 0.065, g: 0.14, pan: 0.18 },
       ], bus, v);
     },
 
     grenade_bounce(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.42);
-      // Weighted stick-grenade wood handle + iron head clack with decreasing micro-rebounds
-      playTone(t, { type: 'sine', freq: jit(175, 0.09), freqEnd: 82, freqDur: 0.032, atk: 0.002, dec: 0.042, gain: 0.34 }, bus, v);
-      playFM(t, { freq: jit(540, 0.09), ratio: 2.46, index: 480, indexDur: 0.024, atk: 0.002, dec: 0.065, gain: 0.28 }, bus, v);
-      scatter(t + 0.045, jit(1420, 0.12), 0.18, bus, v);
+      const bus = makeBus(t, vol, v, 0.50);
+      playTone(t, { type: 'sine', freq: jit(178, 0.09), freqEnd: 80, freqDur: 0.032, atk: 0.002, dec: 0.044, gain: 0.42 }, bus, v);
+      playFM(t, { freq: jit(560, 0.09), ratio: 2.46, index: 520, indexDur: 0.024, atk: 0.002, dec: 0.068, gain: 0.36 }, bus, v);
+      scatter(t + 0.045, jit(1480, 0.12), 0.24, bus, v);
     },
 
     boom(t, vol, v) {
-      // Seismic sub-bass detonation + supersonic shockwave crack + cascading masonry debris
-      const bus = makeBus(t, vol, v, 0.72);
-      playNoise(bufs.white, t, { filter: 'highpass', freq: jit(900, 0.08), atk: 0.001, dec: 0.035, gain: 0.65 }, bus, v);
-      playTone(t, { type: 'sine', freq: jit(86, 0.06), freqEnd: 20, freqDur: 0.38, atk: 0.002, dec: 0.46, gain: 0.86 }, bus, v);
-      playNoise(bufs.brown, t, { filter: 'lowpass', freq: jit(1250, 0.08), freqEnd: 120, freqDur: 0.72, atk: 0.003, dec: 0.86, gain: 0.94 }, bus, v);
-      playNoise(bufs.crackle, t + 0.015, { filter: 'bandpass', freq: jit(1480, 0.1), freqEnd: 380, freqDur: 0.42, q: 0.9, atk: 0.004, dec: 0.50, gain: 0.58 }, bus, v);
-      playNoise(bufs.pink, t + 0.09, { filter: 'lowpass', freq: jit(620, 0.09), freqEnd: 165, freqDur: 0.58, atk: 0.02, dec: 0.64, gain: 0.42 }, bus, v);
-      scatter(t + r(0.16, 0.26), jit(1650, 0.14), 0.22, bus, v);
+      // SEISMIC 4-STAGE GRENADE DETONATION: razor shockwave + sub-45 Hz earth drop + wide mid crunch + stereo stone debris + massive hall tail!
+      const bus = makeBus(t, vol, v, null, { directGain: 1.65, roomGain: 1.55 });
+      // Stage 1: Supersonic pressure wave crack
+      playNoise(bufs.gunpowder, t, { filter: 'bandpass', freq: jit(1950, 0.08), freqEnd: 420, freqDur: 0.085, q: 0.65, atk: 0.001, dec: 0.095, gain: 1.28 }, bus, v);
+      playNoise(bufs.white, t, { filter: 'highpass', freq: jit(1350, 0.08), atk: 0.001, dec: 0.032, gain: 0.88 }, bus, v);
+      // Stage 2: Sub-45 Hz seismic shockwave drop
+      playTone(t, { type: 'sine', freq: jit(84, 0.06), freqEnd: 19, freqDur: 0.44, atk: 0.002, dec: 0.56, gain: 1.22 }, bus, v);
+      playTone(t + 0.004, { type: 'sawtooth', freq: jit(168, 0.06), freqEnd: 42, freqDur: 0.18, filter: 'lowpass', filterFreq: 680, atk: 0.002, dec: 0.22, gain: 0.56 }, bus, v);
+      // Stage 3: Wide stereo fireball & concrete crunch
+      playNoise(bufs.brown, t, { filter: 'lowpass', freq: jit(1450, 0.08), freqEnd: 115, freqDur: 0.88, atk: 0.003, dec: 0.98, gain: 1.15, pan: -0.18 }, bus, v);
+      playNoise(bufs.pink, t + 0.008, { filter: 'bandpass', freq: jit(1180, 0.09), freqEnd: 240, freqDur: 0.64, q: 0.72, atk: 0.004, dec: 0.72, gain: 0.88, pan: 0.20 }, bus, v);
+      playNoise(bufs.crackle, t + 0.018, { filter: 'bandpass', freq: jit(1680, 0.10), freqEnd: 380, freqDur: 0.56, q: 0.88, atk: 0.004, dec: 0.64, gain: 0.76, pan: -0.26 }, bus, v);
+      // Stage 4: Cascading stereo masonry debris + huge 5-tap PBR chamber roar
+      scatter(t + r(0.14, 0.24), jit(1720, 0.14), 0.34, bus, v, -0.52);
+      scatter(t + r(0.24, 0.38), jit(1380, 0.14), 0.28, bus, v, 0.56);
+      playChamberEcho(t, { gain: 0.86, taps: 5, cut: 4200, dec: 0.30, hallTail: true, tailDur: 1.25, tailCut: 1250, hallTailGain: 1.0 }, bus, v);
     },
 
     melee(t, vol, v) {
-      // Heavy axe / blade sweeping air Doppler whoosh + subtle forged steel hum
-      const bus = makeBus(t, vol, v, 0.24);
+      // Tactile sweeping air-cut Doppler whoosh + subtle steel air-shear
+      const bus = makeBus(t, vol, v, null, { directGain: 1.15, roomGain: 0.42 });
       const dur = r(0.19, 0.25);
       playNoise(bufs.pink, t, {
-        filter: 'bandpass', freq: jit(260, 0.08),
-        freqPts: [[dur * 0.38, jit(1240, 0.08)], [dur, jit(280, 0.08)]],
-        q: 1.85, pts: [[dur * 0.22, 0.34], [dur * 0.45, 0.56], [dur, 0]],
+        filter: 'bandpass', freq: jit(280, 0.08),
+        freqPts: [[dur * 0.36, jit(1480, 0.08)], [dur, jit(290, 0.08)]],
+        q: 1.75, pts: [[dur * 0.20, 0.46], [dur * 0.44, 0.72], [dur, 0]],
+        pan: -0.18,
       }, bus, v);
       playNoise(bufs.white, t + 0.015, {
-        filter: 'bandpass', freq: jit(1850, 0.1), freqEnd: 620, freqDur: dur * 0.8,
-        q: 1.4, pts: [[dur * 0.32, 0.26], [dur * 0.85, 0]],
+        filter: 'bandpass', freq: jit(2150, 0.1), freqEnd: 640, freqDur: dur * 0.8,
+        q: 1.35, pts: [[dur * 0.30, 0.38], [dur * 0.85, 0]],
+        pan: 0.18,
       }, bus, v);
-      playTone(t + 0.01, { type: 'sine', freq: jit(145, 0.08), freqEnd: 68, freqDur: dur * 0.7, atk: 0.015, dec: dur * 0.7, gain: 0.24 }, bus, v);
+      playTone(t + 0.01, { type: 'sine', freq: jit(152, 0.08), freqEnd: 64, freqDur: dur * 0.7, atk: 0.012, dec: dur * 0.7, gain: 0.34 }, bus, v);
     },
 
     axe_swing(t, vol, v) {
-      // Slightly heavier, deeper forged-axe cleave whoosh with steel edge whistle
-      const bus = makeBus(t, vol, v, 0.28);
+      // Heavy forged-axe cleave whoosh with steel edge whistle & stereo sweep
+      const bus = makeBus(t, vol, v, null, { directGain: 1.22, roomGain: 0.48 });
       const dur = r(0.24, 0.30);
       playNoise(bufs.pink, t, {
-        filter: 'bandpass', freq: jit(210, 0.08),
-        freqPts: [[dur * 0.42, jit(980, 0.08)], [dur, jit(220, 0.08)]],
-        q: 1.9, pts: [[dur * 0.25, 0.40], [dur * 0.48, 0.62], [dur, 0]],
+        filter: 'bandpass', freq: jit(220, 0.08),
+        freqPts: [[dur * 0.40, jit(1180, 0.08)], [dur, jit(240, 0.08)]],
+        q: 1.85, pts: [[dur * 0.22, 0.52], [dur * 0.46, 0.78], [dur, 0]],
+        pan: -0.22,
       }, bus, v);
-      playFM(t + 0.03, {
-        freq: jit(740, 0.08), freqEnd: jit(420, 0.08), freqDur: dur * 0.7,
-        ratio: 2.32, index: 180, indexDur: 0.06,
-        pts: [[dur * 0.35, 0.11], [dur * 0.8, 0]],
+      playFM(t + 0.025, {
+        freq: jit(820, 0.08), freqEnd: jit(440, 0.08), freqDur: dur * 0.7,
+        ratio: 2.32, index: 220, indexDur: 0.06,
+        pts: [[dur * 0.34, 0.18], [dur * 0.8, 0]],
+        pan: 0.22,
       }, bus, v);
-      playTone(t + 0.01, { type: 'sine', freq: jit(125, 0.08), freqEnd: 54, freqDur: dur * 0.8, atk: 0.02, dec: dur * 0.8, gain: 0.30 }, bus, v);
+      playTone(t + 0.01, { type: 'sine', freq: jit(128, 0.08), freqEnd: 50, freqDur: dur * 0.8, atk: 0.018, dec: dur * 0.8, gain: 0.42 }, bus, v);
     },
 
     melee_hit(t, vol, v) {
-      // Visceral cleaving impact: heavy sub punch + meaty crunch + steel resonance
-      const bus = makeBus(t, vol, v, 0.28);
-      playTone(t, { type: 'triangle', freq: jit(155, 0.08), freqEnd: 38, freqDur: 0.085, atk: 0.002, dec: 0.11, gain: 0.66 }, bus, v);
-      playNoise(bufs.pink, t, { filter: 'lowpass', freq: jit(1450, 0.09), freqEnd: 240, freqDur: 0.09, atk: 0.002, dec: 0.10, gain: 0.56 }, bus, v);
-      playNoise(bufs.crackle, t + 0.002, { filter: 'bandpass', freq: jit(1900, 0.1), q: 1.7, atk: 0.002, dec: 0.055, gain: 0.38 }, bus, v);
-      playFM(t, { freq: jit(420, 0.09), ratio: 2.68, index: 520, indexDur: 0.025, atk: 0.002, dec: 0.065, gain: 0.20 }, bus, v);
+      // VISCERAL heavy cleaving impact: chest sub punch + meaty low-mid crunch + forged steel resonance + chamber slap
+      const bus = makeBus(t, vol, v, null, { directGain: 1.48, roomGain: 0.85 });
+      playTone(t, { type: 'triangle', freq: jit(152, 0.07), freqEnd: 34, freqDur: 0.095, atk: 0.001, dec: 0.13, gain: 0.96 }, bus, v);
+      playNoise(bufs.gunpowder, t, { filter: 'bandpass', freq: jit(1650, 0.09), freqEnd: 320, freqDur: 0.085, q: 0.9, atk: 0.001, dec: 0.095, gain: 0.86 }, bus, v);
+      playNoise(bufs.crackle, t + 0.002, { filter: 'bandpass', freq: jit(2250, 0.1), q: 1.6, atk: 0.002, dec: 0.055, gain: 0.58, pan: 0.14 }, bus, v);
+      playFM(t, { freq: jit(440, 0.08), ratio: 2.68, index: 580, indexDur: 0.026, atk: 0.002, dec: 0.072, gain: 0.34, pan: -0.14 }, bus, v);
+      playChamberEcho(t, { gain: 0.36, taps: 3, cut: 3400, dec: 0.14 }, bus, v);
     },
 
     hit(t, vol, v) {
-      // Tactile visceral hit confirmation (tight low punch + crisp dry tick — never arcade-beepy)
-      const bus = makeBus(t, vol, v, 0.14);
-      playTone(t, { type: 'triangle', freq: jit(185, 0.06), freqEnd: 50, freqDur: 0.048, atk: 0.001, dec: 0.062, gain: 0.52 }, bus, v);
-      playNoise(bufs.pink, t, { filter: 'lowpass', freq: jit(1180, 0.08), freqEnd: 280, freqDur: 0.052, atk: 0.002, dec: 0.062, gain: 0.48 }, bus, v);
-      playNoise(bufs.white, t, { filter: 'bandpass', freq: jit(1850, 0.08), q: 2.0, atk: 0.001, dec: 0.020, gain: 0.32 }, bus, v);
+      // Crisp, punchy visceral hitmarker confirmation (zero arcade beep!)
+      const bus = makeBus(t, vol, v, null, { directGain: 1.24, roomGain: 0.22 });
+      playTone(t, { type: 'triangle', freq: jit(176, 0.06), freqEnd: 46, freqDur: 0.048, atk: 0.001, dec: 0.062, gain: 0.68 }, bus, v);
+      playNoise(bufs.pink, t, { filter: 'lowpass', freq: jit(1520, 0.08), freqEnd: 320, freqDur: 0.052, atk: 0.001, dec: 0.060, gain: 0.62 }, bus, v);
+      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(2250, 0.08), q: 1.8, atk: 0.001, dec: 0.022, gain: 0.44 }, bus, v);
     },
 
     crit(t, vol, v) {
-      // Critical strike / headshot: deep visceral thump + razor-crisp resonant crunch + crystalline snap
-      const bus = makeBus(t, vol, v, 0.18);
-      playTone(t, { type: 'sine', freq: jit(148, 0.06), freqEnd: 38, freqDur: 0.075, atk: 0.001, dec: 0.095, gain: 0.64 }, bus, v);
-      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(2350, 0.08), q: 1.8, atk: 0.001, dec: 0.042, gain: 0.44 }, bus, v);
+      // Devastating critical strike / headshot: heavy bone-thump + razor crunch + stereo harmonic confirmation ring
+      const bus = makeBus(t, vol, v, null, { directGain: 1.38, roomGain: 0.42 });
+      playTone(t, { type: 'sine', freq: jit(146, 0.06), freqEnd: 36, freqDur: 0.080, atk: 0.001, dec: 0.105, gain: 0.84 }, bus, v);
+      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(2550, 0.08), q: 1.7, atk: 0.001, dec: 0.046, gain: 0.62 }, bus, v);
       playModal(t + 0.003, [
-        { f: jit(1480, 0.05), dec: 0.065, g: 0.24 },
-        { f: jit(2220, 0.05), dec: 0.048, g: 0.16 },
+        { f: jit(1560, 0.04), dec: 0.085, g: 0.34, pan: -0.22 },
+        { f: jit(2340, 0.04), dec: 0.068, g: 0.26, pan: 0.22 },
+        { f: jit(3120, 0.04), dec: 0.045, g: 0.14, pan: 0.0 },
       ], bus, v);
     },
 
+    // Tactile multi-stage magazine & bolt reload suite (individually callable OR full 3-stage `reload`)
+    reload_mag_out(t, vol, v) {
+      const bus = makeBus(t, vol, v, null, { directGain: 1.18, roomGain: 0.24 });
+      // Thumb catch click + metallic magazine rail slide-out
+      playFM(t, { freq: jit(860, 0.06), ratio: 2.62, index: 620, indexDur: 0.015, atk: 0.001, dec: 0.026, gain: 0.32, pan: -0.10 }, bus, v);
+      playNoise(bufs.crackle, t + 0.012, { filter: 'bandpass', freq: jit(2150, 0.08), freqEnd: 1180, freqDur: 0.085, q: 2.6, atk: 0.006, dec: 0.090, gain: 0.28, pan: -0.14 }, bus, v);
+      playTone(t + 0.018, { type: 'sine', freq: jit(290, 0.07), freqEnd: 165, freqDur: 0.065, atk: 0.005, dec: 0.072, gain: 0.20 }, bus, v);
+    },
+
+    reload_mag_in(t, vol, v) {
+      const bus = makeBus(t, vol, v, null, { directGain: 1.22, roomGain: 0.28 });
+      // Magwell friction guide -> solid palm seat thump + decisive latch lock snap
+      playNoise(bufs.pink, t, { filter: 'bandpass', freq: jit(1420, 0.08), freqEnd: 2200, freqDur: 0.055, q: 2.2, atk: 0.004, dec: 0.058, gain: 0.24 }, bus, v);
+      playTone(t + 0.048, { type: 'sine', freq: jit(162, 0.06), freqEnd: 62, freqDur: 0.040, atk: 0.001, dec: 0.056, gain: 0.56 }, bus, v);
+      playModal(t + 0.052, [
+        { f: jit(1180, 0.05), dec: 0.032, g: 0.30, pan: 0.10 },
+        { f: jit(2640, 0.05), dec: 0.020, g: 0.20, pan: 0.14 },
+      ], bus, v);
+    },
+
+    reload_rack(t, vol, v) {
+      const bus = makeBus(t, vol, v, null, { directGain: 1.26, roomGain: 0.34 });
+      // Spring-loaded steel slide/bolt pull back -> crisp slam home forward
+      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(1850, 0.07), freqEnd: 2600, freqDur: 0.055, q: 2.5, atk: 0.002, dec: 0.058, gain: 0.34, pan: -0.10 }, bus, v);
+      playFM(t + 0.008, { freq: jit(640, 0.06), ratio: 2.74, index: 580, indexDur: 0.022, atk: 0.002, dec: 0.038, gain: 0.24, pan: -0.08 }, bus, v);
+      const fwd = t + r(0.078, 0.098);
+      playTone(fwd, { type: 'sine', freq: jit(185, 0.06), freqEnd: 74, freqDur: 0.028, atk: 0.001, dec: 0.038, gain: 0.42 }, bus, v);
+      playModal(fwd, [
+        { f: jit(1480, 0.05), dec: 0.034, g: 0.34, pan: 0.14 },
+        { f: jit(3220, 0.05), dec: 0.022, g: 0.24, pan: 0.18 },
+        { f: jit(5450, 0.05), dec: 0.012, g: 0.14, pan: 0.20 },
+      ], bus, v);
+      playChamberEcho(fwd, { gain: 0.18, taps: 2, cut: 3600, dec: 0.09 }, bus, v);
+    },
+
     reload(t, vol, v) {
-      // Tactile 3-stage reload: mag catch release -> solid mag seat -> crisp steel slide/bolt rack
-      const bus = makeBus(t, vol, v, 0.15);
-      playFM(t, { freq: jit(720, 0.07), ratio: 2.6, index: 580, indexDur: 0.016, atk: 0.002, dec: 0.028, gain: 0.22 }, bus, v);
+      // Full tactile 3-stage reload: mag catch eject -> firm mag seat -> crisp steel slide/bolt rack
+      sounds.reload_mag_out(t, vol, v);
       const seat = t + r(0.18, 0.22);
-      playTone(seat, { type: 'sine', freq: jit(165, 0.07), freqEnd: 68, freqDur: 0.035, atk: 0.002, dec: 0.048, gain: 0.38 }, bus, v);
-      playFM(seat + 0.008, { freq: jit(420, 0.07), ratio: 2.42, index: 440, indexDur: 0.02, atk: 0.002, dec: 0.042, gain: 0.24 }, bus, v);
-      const rack = seat + r(0.17, 0.21);
-      playNoise(bufs.crackle, rack, { filter: 'bandpass', freq: jit(1650, 0.08), q: 2.4, atk: 0.002, dec: 0.036, gain: 0.24 }, bus, v);
-      playFM(rack + 0.065, { freq: jit(610, 0.07), ratio: 2.76, index: 680, indexDur: 0.02, atk: 0.002, dec: 0.040, gain: 0.26 }, bus, v);
+      sounds.reload_mag_in(seat, vol, v);
+      const rack = seat + r(0.18, 0.22);
+      sounds.reload_rack(rack, vol, v);
     },
 
     empty(t, vol, v) {
-      // Dry firing-pin click on an empty chamber
-      const bus = makeBus(t, vol, v, 0.10);
-      playFM(t, { freq: jit(1320, 0.06), ratio: 2.85, index: 900, indexDur: 0.012, atk: 0.001, dec: 0.022, gain: 0.30 }, bus, v);
-      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(2800, 0.08), q: 2.8, atk: 0.001, dec: 0.014, gain: 0.22 }, bus, v);
+      // Crisp dry firing-pin click on an empty steel chamber (round-robin variation)
+      const vi = nextRR('empty', 4);
+      const bus = makeBus(t, vol, v, null, { directGain: 1.15, roomGain: 0.18 });
+      const sh = [0.96, 1.0, 1.05, 0.93][vi];
+      playFM(t, { freq: jit(1380 * sh, 0.05), ratio: 2.85, index: 920, indexDur: 0.012, atk: 0.001, dec: 0.022, gain: 0.38 }, bus, v);
+      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(2950 * sh, 0.07), q: 2.6, atk: 0.001, dec: 0.014, gain: 0.32 }, bus, v);
+      playTone(t, { type: 'sine', freq: jit(320 * sh, 0.06), freqEnd: 140, freqDur: 0.014, atk: 0.001, dec: 0.018, gain: 0.20 }, bus, v);
     },
     empty_click(t, vol, v) { sounds.empty(t, vol, v); },
 
     puff(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.26);
-      playTone(t, { type: 'sine', freq: jit(145), freqEnd: 62, freqDur: 0.05, atk: 0.003, dec: 0.06, gain: 0.38 }, bus, v);
-      playNoise(bufs.pink, t, { filter: 'bandpass', freq: jit(920), freqEnd: 330, freqDur: 0.085, q: 1.4, atk: 0.004, dec: 0.095, gain: 0.42 }, bus, v);
-      playNoise(bufs.crackle, t + 0.008, { filter: 'bandpass', freq: jit(1380), q: 1.8, atk: 0.004, dec: 0.075, gain: 0.24 }, bus, v);
+      const bus = makeBus(t, vol, v, 0.32);
+      playTone(t, { type: 'sine', freq: jit(142), freqEnd: 58, freqDur: 0.05, atk: 0.003, dec: 0.062, gain: 0.42 }, bus, v);
+      playNoise(bufs.pink, t, { filter: 'bandpass', freq: jit(940), freqEnd: 320, freqDur: 0.088, q: 1.4, atk: 0.004, dec: 0.098, gain: 0.46 }, bus, v);
+      playNoise(bufs.crackle, t + 0.008, { filter: 'bandpass', freq: jit(1420), q: 1.8, atk: 0.004, dec: 0.075, gain: 0.28 }, bus, v);
     },
 
-    // ── Water & Slides (lush Minnaert bubbles + resonant cavities + aquatic hydro-physics) ──
+    // ── Water, Swimming & Hydro-Slides (stereo Minnaert bubble physics + warm displacement — zero harsh hiss) ──
     splash(t, vol, v) {
-      // Multi-stage pool plunge: buoyant cavity thump + broadband water sheet + Minnaert bubble chorus + spray
-      const bus = makeBus(t, vol, v, 0.54);
-      playTone(t, { type: 'sine', freq: jit(148, 0.08), freqEnd: 46, freqDur: 0.12, atk: 0.004, dec: 0.15, gain: 0.50 }, bus, v);
+      // Multi-stage pool plunge: buoyant cavity thump + stereo water sheet + Poisson Minnaert bubble chorus + tiled reflections
+      const vi = nextRR('splash', 4);
+      const bus = makeBus(t, vol, v, null, { directGain: 1.15, roomGain: 0.85 });
+      const sh = [0.92, 1.0, 1.09, 0.96][vi];
+      // 1. Warm buoyant water displacement plunge (55..118 Hz)
+      playTone(t + r(0, 0.003), { type: 'sine', freq: jit(118 * sh, 0.08), freqEnd: 42, freqDur: 0.14, atk: 0.004, dec: 0.18, gain: 0.62 }, bus, v);
+      // 2. Stereo-widened silky water curtain (left/right decorrelated water bands, smooth < 3.4 kHz)
       playNoise(bufs.water, t, {
-        filter: 'bandpass', freq: jit(1650, 0.1), freqEnd: 390, freqDur: 0.48,
-        q: 0.85, atk: 0.007, dec: 0.52, gain: 0.62,
+        filter: 'bandpass', freq: jit(1480 * sh, 0.10), freqEnd: 340, freqDur: 0.50,
+        q: 0.85, atk: 0.007, dec: 0.56, gain: 0.64, pan: -0.34,
       }, bus, v);
-      playNoise(bufs.pink, t + 0.012, {
-        filter: 'bandpass', freq: jit(740, 0.1), freqEnd: 260, freqDur: 0.42,
-        q: 1.15, atk: 0.014, dec: 0.46, gain: 0.38,
+      playNoise(bufs.water, t + r(0.008, 0.018), {
+        filter: 'bandpass', freq: jit(1780 / sh, 0.10), freqEnd: 410, freqDur: 0.46,
+        q: 0.95, atk: 0.010, dec: 0.52, gain: 0.56, pan: 0.36,
       }, bus, v);
-      playBubbles(t + 0.02, 4, 340, 960, 0.34, 0.18, bus, v);
+      playNoise(bufs.pink, t + 0.010, {
+        filter: 'lowpass', freq: jit(680, 0.09), freqEnd: 210, freqDur: 0.44,
+        q: 0.9, atk: 0.014, dec: 0.48, gain: 0.44,
+      }, bus, v);
+      // 3. Physically modeled Poisson Minnaert rising bubble chorus spread L/R
+      playBubbles(t + 0.018, 6, 320, 1180, 0.42, 0.24, bus, v, 0.58);
+      playChamberEcho(t, { gain: 0.28, taps: 3, cut: 3600, dec: 0.18 }, bus, v);
+    },
+
+    swim_stroke(t, vol, v) {
+      // Organic breaststroke pull: warm low-mid underwater water sweep + rhythmic Minnaert bubble trail + gentle surface break
+      const vi = nextRR('swim_stroke', 4);
+      const side = (vi & 1) ? 0.28 : -0.28;
+      const bus = makeBus(t, vol, v, null, { directGain: 1.05, roomGain: 0.62 });
+      const dur = r(0.38, 0.50);
+      // 1. Warm fluid arm-pull displacement (120 -> 440 -> 180 Hz)
+      playNoise(bufs.brown, t, {
+        filter: 'bandpass', freq: jit(145, 0.09),
+        freqPts: [[dur * 0.38, jit(340, 0.09)], [dur, jit(135, 0.09)]],
+        q: 1.15, pts: [[dur * 0.24, 0.44], [dur * 0.56, 0.38], [dur, 0]],
+        pan: side,
+      }, bus, v);
+      // 2. Silky surface water shear (strictly band-limited so zero white-noise fizz!)
+      playNoise(bufs.water, t + 0.025, {
+        filter: 'bandpass', freq: jit(780, 0.10),
+        freqPts: [[dur * 0.45, jit(1420, 0.10)], [dur, jit(460, 0.10)]],
+        q: 1.05, pts: [[dur * 0.28, 0.42], [dur * 0.60, 0.34], [dur, 0]],
+        pan: -side * 0.7,
+      }, bus, v);
+      // 3. Rhythmic trailing Minnaert bubble cascade off hands
+      playBubbles(t + 0.05, 5, 340, 1080, dur * 0.85, 0.18, bus, v, 0.52);
+    },
+
+    tread_water(t, vol, v) {
+      // Soft rhythmic buoyant water slosh & gentle ripples while treading
+      const vi = nextRR('tread_water', 4);
+      const side = (vi & 1) ? 0.24 : -0.24;
+      const bus = makeBus(t, vol, v, 0.42);
+      const dur = r(0.28, 0.38);
+      playNoise(bufs.water, t, {
+        filter: 'bandpass', freq: jit(540, 0.12), freqEnd: jit(260, 0.12), freqDur: dur,
+        q: 1.2, pts: [[dur * 0.32, 0.30], [dur * 0.68, 0.20], [dur, 0]],
+        pan: side,
+      }, bus, v);
+      playBubbles(t + 0.03, 3, 380, 920, dur * 0.75, 0.12, bus, v, 0.44);
     },
 
     slide_enter(t, vol, v) {
-      // Lush water-slide entry: smooth angled plunge + hydro-tube throat excitation + rising water glide
-      const bus = makeBus(t, vol, v, 0.42);
-      playTone(t, { type: 'sine', freq: jit(132, 0.07), freqEnd: 54, freqDur: 0.14, atk: 0.008, dec: 0.18, gain: 0.42 }, bus, v);
+      // Lush water-slide entry: smooth angled plunge + stereo fiberglass/ceramic hydro-tube formants + Minnaert bubbles
+      const bus = makeBus(t, vol, v, null, { directGain: 1.18, roomGain: 0.72 });
+      playTone(t, { type: 'sine', freq: jit(124, 0.07), freqEnd: 50, freqDur: 0.15, atk: 0.006, dec: 0.20, gain: 0.54 }, bus, v);
       playNoise(bufs.water, t, {
         filter: 'bandpass', freq: jit(420, 0.09),
-        freqPts: [[0.09, jit(1420, 0.08)], [0.46, jit(620, 0.08)]],
-        q: 1.05, pts: [[0.018, 0.48], [0.12, 0.56], [0.48, 0]],
+        freqPts: [[0.09, jit(1520, 0.08)], [0.48, jit(640, 0.08)]],
+        q: 1.0, pts: [[0.018, 0.56], [0.12, 0.64], [0.50, 0]],
+        pan: -0.28,
       }, bus, v);
-      // Hollow wet fiberglass/concrete slide throat resonance
+      playNoise(bufs.water, t + 0.012, {
+        filter: 'bandpass', freq: jit(560, 0.09),
+        freqPts: [[0.11, jit(1740, 0.08)], [0.46, jit(580, 0.08)]],
+        q: 1.1, pts: [[0.022, 0.48], [0.14, 0.54], [0.48, 0]],
+        pan: 0.30,
+      }, bus, v);
+      // Dual ceramic/fiberglass hydro-tube tunnel formants (185 Hz & 390 Hz)
       playNoise(bufs.pink, t + 0.02, {
-        filter: 'bandpass', freq: jit(215, 0.08), freqEnd: jit(320, 0.08), freqDur: 0.38,
-        q: 3.4, pts: [[0.05, 0.26], [0.22, 0.30], [0.44, 0]],
+        filter: 'bandpass', freq: jit(195, 0.07), freqEnd: jit(295, 0.07), freqDur: 0.40,
+        q: 3.4, pts: [[0.05, 0.34], [0.22, 0.38], [0.46, 0]],
+        pan: -0.18,
       }, bus, v);
-      playBubbles(t + 0.025, 4, 380, 1050, 0.32, 0.16, bus, v);
+      playNoise(bufs.pink, t + 0.025, {
+        filter: 'bandpass', freq: jit(385, 0.07), freqEnd: jit(540, 0.07), freqDur: 0.38,
+        q: 3.8, pts: [[0.06, 0.26], [0.24, 0.30], [0.44, 0]],
+        pan: 0.20,
+      }, bus, v);
+      playBubbles(t + 0.022, 6, 360, 1180, 0.38, 0.20, bus, v, 0.54);
     },
 
     slide_exit(t, vol, v) {
-      // Dramatic water-slide splashdown: heavy plunge + upwelling surge + bubbly cascade
-      const bus = makeBus(t, vol, v, 0.62);
-      playTone(t, { type: 'sine', freq: jit(122, 0.07), freqEnd: 34, freqDur: 0.22, atk: 0.004, dec: 0.26, gain: 0.64 }, bus, v);
+      // Dramatic water-slide splashdown: heavy 50..115 Hz plunge + upwelling stereo surge + lush Minnaert cascade + tiled chamber echo
+      const bus = makeBus(t, vol, v, null, { directGain: 1.28, roomGain: 1.05 });
+      playTone(t, { type: 'sine', freq: jit(114, 0.07), freqEnd: 32, freqDur: 0.24, atk: 0.004, dec: 0.30, gain: 0.78 }, bus, v);
       playNoise(bufs.water, t, {
-        filter: 'bandpass', freq: jit(1950, 0.09), freqEnd: 340, freqDur: 0.68,
-        q: 0.78, atk: 0.006, dec: 0.72, gain: 0.72,
+        filter: 'bandpass', freq: jit(1780, 0.09), freqEnd: 310, freqDur: 0.72,
+        q: 0.80, atk: 0.006, dec: 0.76, gain: 0.78, pan: -0.36,
+      }, bus, v);
+      playNoise(bufs.water, t + 0.014, {
+        filter: 'bandpass', freq: jit(2100, 0.09), freqEnd: 380, freqDur: 0.66,
+        q: 0.88, atk: 0.010, dec: 0.70, gain: 0.68, pan: 0.38,
       }, bus, v);
       playNoise(bufs.brown, t + 0.01, {
-        filter: 'lowpass', freq: jit(540, 0.09), freqEnd: 150, freqDur: 0.55,
-        atk: 0.012, dec: 0.62, gain: 0.50,
+        filter: 'lowpass', freq: jit(520, 0.09), freqEnd: 140, freqDur: 0.60,
+        atk: 0.012, dec: 0.68, gain: 0.62,
       }, bus, v);
-      playBubbles(t + 0.03, 6, 260, 1120, 0.56, 0.22, bus, v);
+      playBubbles(t + 0.025, 9, 250, 1280, 0.62, 0.24, bus, v, 0.64);
+      playChamberEcho(t, { gain: 0.42, taps: 4, cut: 3800, dec: 0.22, hallTail: true, tailDur: 0.68 }, bus, v);
     },
 
     submerge(t, vol, v) {
-      // Plunging under the water surface: warm muffled low-pass plunge + trapped air bubbles
-      const bus = makeBus(t, vol, v, 0.30);
-      playTone(t, { type: 'sine', freq: jit(110, 0.07), freqEnd: 36, freqDur: 0.24, atk: 0.010, dec: 0.28, gain: 0.52 }, bus, v);
+      // Plunging under water: warm sub cocoon plunge + sweeping lowpass + rising trapped bubbles in stereo
+      const bus = makeBus(t, vol, v, null, { directGain: 1.15, roomGain: 0.45 });
+      playTone(t, { type: 'sine', freq: jit(104, 0.07), freqEnd: 34, freqDur: 0.26, atk: 0.008, dec: 0.32, gain: 0.68 }, bus, v);
       playNoise(bufs.pink, t, {
-        filter: 'lowpass', freq: jit(1550, 0.08), freqEnd: 175, freqDur: 0.36,
-        q: 1.5, pts: [[0.03, 0.50], [0.16, 0.44], [0.44, 0]],
+        filter: 'lowpass', freq: jit(1480, 0.08), freqEnd: 165, freqDur: 0.40,
+        q: 1.4, pts: [[0.03, 0.56], [0.18, 0.48], [0.48, 0]],
+        pan: -0.22,
       }, bus, v);
-      playBubbles(t + 0.05, 5, 220, 620, 0.42, 0.22, bus, v);
+      playNoise(bufs.brown, t + 0.015, {
+        filter: 'lowpass', freq: jit(420, 0.08), freqEnd: 115, freqDur: 0.44,
+        q: 1.1, pts: [[0.04, 0.46], [0.22, 0.40], [0.52, 0]],
+        pan: 0.22,
+      }, bus, v);
+      playBubbles(t + 0.045, 7, 210, 680, 0.48, 0.26, bus, v, 0.56);
     },
 
     emerge(t, vol, v) {
-      // Breaking back through the surface: opening bandpass + water shedding droplets
-      const bus = makeBus(t, vol, v, 0.46);
+      // Breaking back through water surface: smooth opening fluid wash + water shedding droplets (zero static!)
+      const bus = makeBus(t, vol, v, null, { directGain: 1.10, roomGain: 0.65 });
       playNoise(bufs.water, t, {
-        filter: 'bandpass', freq: jit(320, 0.08), freqEnd: jit(2150, 0.08), freqDur: 0.22,
-        q: 1.1, pts: [[0.04, 0.42], [0.16, 0.46], [0.38, 0]],
+        filter: 'bandpass', freq: jit(340, 0.08), freqEnd: jit(1850, 0.08), freqDur: 0.24,
+        q: 1.1, pts: [[0.04, 0.48], [0.16, 0.52], [0.42, 0]],
+        pan: -0.26,
       }, bus, v);
-      playBubbles(t + 0.02, 3, 520, 1280, 0.24, 0.14, bus, v);
+      playNoise(bufs.water, t + 0.018, {
+        filter: 'bandpass', freq: jit(420, 0.08), freqEnd: jit(1520, 0.08), freqDur: 0.26,
+        q: 1.2, pts: [[0.05, 0.40], [0.18, 0.44], [0.44, 0]],
+        pan: 0.28,
+      }, bus, v);
+      playBubbles(t + 0.02, 5, 480, 1380, 0.32, 0.18, bus, v, 0.52);
     },
 
     wade(t, vol, v) {
-      // Deep pool wading: heavy fluid displacement + trailing swirl + micro bubbles
-      const bus = makeBus(t, vol, v, 0.44);
-      playTone(t, { type: 'sine', freq: jit(108, 0.09), freqEnd: 46, freqDur: 0.08, atk: 0.008, dec: 0.10, gain: 0.28 }, bus, v);
+      // Deep pool wading: heavy fluid push + stereo trailing swirl + Minnaert bubbles (round-robin!)
+      const vi = nextRR('wade', 4);
+      const side = (vi & 1) ? 0.22 : -0.22;
+      const bus = makeBus(t, vol, v, 0.50);
+      playTone(t + r(0, 0.004), { type: 'sine', freq: jit(102, 0.10), freqEnd: 44, freqDur: 0.085, atk: 0.008, dec: 0.11, gain: 0.34, pan: side * 0.5 }, bus, v);
       playNoise(bufs.water, t, {
-        filter: 'bandpass', freq: jit(1280, 0.12), freqEnd: 380, freqDur: 0.24,
-        q: 1.0, atk: 0.015, dec: 0.26, gain: 0.42,
+        filter: 'bandpass', freq: jit(1180, 0.12), freqEnd: 340, freqDur: 0.26,
+        q: 1.0, atk: 0.014, dec: 0.28, gain: 0.46, pan: side,
       }, bus, v);
-      playBubbles(t + 0.02, 2, 360, 820, 0.18, 0.11, bus, v);
+      playBubbles(t + 0.02, 4, 340, 920, 0.22, 0.14, bus, v, 0.46);
     },
 
     drip(t, vol, v) {
-      // Single poolroom water drop: micro surface click + true Minnaert bubble chirp + early tile echoes
-      const bus = makeBus(t, vol, v, 0.80);
-      const f0 = r(540, 1140);
-      const fUp = Math.min(2650, f0 * r(1.40, 1.70));
-      const d = r(0.026, 0.044);
-      playNoise(bufs.white, t, { filter: 'bandpass', freq: jit(1800, 0.12), q: 2.2, atk: 0.002, dec: 0.009, gain: 0.10 }, bus, v);
-      playTone(t + 0.003, { type: 'sine', freq: f0, freqEnd: fUp, freqDur: d * 1.4, atk: 0.002, dec: d, gain: 0.34 }, bus, v);
-      const e1 = r(0.032, 0.048);
-      const e2 = e1 + r(0.044, 0.068);
-      playTone(t + e1, { type: 'sine', freq: f0 * 1.04, freqEnd: fUp * 0.97, freqDur: d * 1.4, atk: 0.004, dec: d * 1.3, gain: 0.12 }, bus, v);
-      playTone(t + e2, { type: 'sine', freq: f0 * 1.08, freqEnd: fUp * 0.93, freqDur: d * 1.5, atk: 0.006, dec: d * 1.6, gain: 0.06 }, bus, v);
+      // Iconic poolroom water drop: micro surface click + true Minnaert bubble chirp + stereo tiled-wall reflections
+      const bus = makeBus(t, vol, v, 0.85);
+      const f0 = r(520, 1180);
+      const fUp = Math.min(2850, f0 * r(1.42, 1.76));
+      const d = r(0.024, 0.044);
+      const p0 = r(-0.35, 0.35);
+      playNoise(bufs.white, t, { filter: 'bandpass', freq: jit(1900, 0.12), q: 2.2, atk: 0.002, dec: 0.008, gain: 0.12, pan: p0 }, bus, v);
+      playTone(t + 0.003, { type: 'sine', freq: f0, freqEnd: fUp, freqDur: d * 1.38, atk: 0.002, dec: d, gain: 0.38, pan: p0 }, bus, v);
+      const e1 = r(0.030, 0.048);
+      const e2 = e1 + r(0.046, 0.072);
+      playTone(t + e1, { type: 'sine', freq: f0 * 1.03, freqEnd: fUp * 0.96, freqDur: d * 1.4, atk: 0.004, dec: d * 1.35, gain: 0.15, pan: -p0 * 0.85 + 0.25 }, bus, v);
+      playTone(t + e2, { type: 'sine', freq: f0 * 1.07, freqEnd: fUp * 0.91, freqDur: d * 1.5, atk: 0.006, dec: d * 1.65, gain: 0.08, pan: p0 * 0.7 - 0.32 }, bus, v);
     },
 
     sizzle(t, vol, v) {
@@ -1187,17 +1632,18 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     },
 
     ability_unlock(t, vol, v) {
-      // Triumphant ability unlock: mechanical lock + luminous Harmony D-Lydian harmonic arpeggio bloom
-      const bus = makeBus(t, vol, v, 0.64);
+      // Triumphant ability unlock: mechanical lock + luminous stereo Harmony D-Lydian harmonic arpeggio bloom
+      const bus = makeBus(t, vol, v, 0.68);
       const f0 = jit(293.66, 0.015); // D4 key-coherent with Harmony game-music
-      playTone(t, { type: 'sine', freq: f0 * 0.5, atk: 0.008, dec: 0.72, gain: 0.30 }, bus, v);
-      playFM(t, { freq: jit(587.33, 0.03), ratio: 2.0, index: 340, indexDur: 0.035, atk: 0.002, dec: 0.09, gain: 0.20 }, bus, v);
-      playModal(t + 0.03, [
-        { f: f0, atk: 0.006, dec: 0.65, g: 0.24 },
-        { f: f0 * 1.25, delay: 0.065, atk: 0.006, dec: 0.68, g: 0.21 },
-        { f: f0 * 1.5, delay: 0.13, atk: 0.008, dec: 0.74, g: 0.20 },
-        { f: f0 * 2.0, delay: 0.20, atk: 0.010, dec: 0.85, g: 0.18 },
-        { f: f0 * 2.5, delay: 0.27, atk: 0.012, dec: 0.72, g: 0.12 },
+      playTone(t, { type: 'sine', freq: f0 * 0.5, atk: 0.008, dec: 0.78, gain: 0.30 }, bus, v);
+      playFM(t, { freq: jit(587.33, 0.03), ratio: 2.0, index: 340, indexDur: 0.035, atk: 0.002, dec: 0.09, gain: 0.22, pan: -0.18 }, bus, v);
+      playModal(t + 0.028, [
+        { f: f0, atk: 0.006, dec: 0.68, g: 0.24, pan: -0.36 },
+        { f: f0 * 1.004, atk: 0.008, dec: 0.66, g: 0.16, pan: 0.36 },
+        { f: f0 * 1.25, delay: 0.062, atk: 0.006, dec: 0.70, g: 0.22, pan: 0.28 },
+        { f: f0 * 1.5, delay: 0.125, atk: 0.008, dec: 0.76, g: 0.21, pan: -0.28 },
+        { f: f0 * 2.0, delay: 0.192, atk: 0.010, dec: 0.88, g: 0.19, pan: 0.38 },
+        { f: f0 * 2.5, delay: 0.258, atk: 0.012, dec: 0.74, g: 0.13, pan: -0.38 },
       ], bus, v);
     },
 
@@ -1253,11 +1699,34 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     },
 
     climb(t, vol, v) {
-      // Wall-climb hand/boot grip on solid wall
-      const bus = makeBus(t, vol, v, 0.24);
-      playTone(t, { type: 'sine', freq: jit(134, 0.1), freqEnd: 58, freqDur: 0.035, atk: 0.002, dec: 0.044, gain: 0.30 }, bus, v);
-      playNoise(bufs.crackle, t + 0.005, { filter: 'bandpass', freq: jit(1620, 0.12), q: 1.7, atk: 0.003, dec: 0.062, gain: 0.26 }, bus, v);
-      playNoise(bufs.pink, t, { filter: 'bandpass', freq: jit(720, 0.12), freqEnd: 420, freqDur: 0.055, q: 1.4, atk: 0.003, dec: 0.06, gain: 0.22 }, bus, v);
+      // Tactile climbing grip: alternating hand/boot rung grab + subtle metallic/stone friction
+      sounds.ladder_climb(t, vol, v);
+    },
+
+    ladder_climb(t, vol, v) {
+      // 1:1 realistic metal/steel ladder rung climb: alternating L/R rung clank + rubber boot grip + hollow rail ring
+      const vi = nextRR('ladder_climb', 6);
+      const side = (vi & 1) ? 0.16 : -0.16;
+      const rungScale = [0.92, 0.98, 1.04, 0.95, 1.09, 0.89][vi];
+      const jt = r(0, 0.003);
+      const bus = makeBus(t, vol, v, null, { directGain: 1.08, roomGain: 0.44 });
+      // 1. Rubber boot sole / gloved palm thump onto steel rung
+      playNoise(bufs.brown, t + jt, { filter: 'lowpass', freq: jit(260 * rungScale, 0.10), atk: 0.002, dec: 0.044, gain: 0.42, pan: side * 0.6 }, bus, v);
+      playTone(t + jt, { type: 'sine', freq: jit(128 * rungScale, 0.09), freqEnd: 56, freqDur: 0.036, atk: 0.002, dec: 0.048, gain: 0.34, pan: side * 0.5 }, bus, v);
+      // 2. Crisp steel rung clank + faint hollow rail modal resonance
+      playFM(t + jt + 0.004, {
+        freq: jit(440 * rungScale, 0.08),
+        ratio: [2.36, 2.52, 2.24, 2.46, 2.60, 2.30][vi],
+        index: 380, indexEnd: 2, indexDur: 0.028,
+        atk: 0.001, dec: r(0.068, 0.108), gain: 0.28, pan: side,
+      }, bus, v);
+      playModal(t + jt + 0.002, [
+        { f: jit(1180 * rungScale, 0.07), dec: 0.042, g: 0.16, pan: side * 1.1 },
+        { f: jit(2420 * rungScale, 0.07), dec: 0.022, g: 0.09, pan: side * 1.2 },
+      ], bus, v);
+      // 3. Boot rubber grip scuff
+      playNoise(bufs.crackle, t + jt + 0.008, { filter: 'bandpass', freq: jit(1560 * rungScale, 0.12), q: 1.9, atk: 0.003, dec: 0.046, gain: 0.24, pan: -side * 0.4 }, bus, v);
+      playChamberEcho(t, { gain: 0.14, taps: 2, cut: 3200, dec: 0.09 }, bus, v);
     },
 
     air_kick(t, vol, v) {
@@ -1270,469 +1739,701 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       }, bus, v);
     },
 
-    // Surface-aware footsteps (heel-to-toe roll + micro-varied contact)
+    // ── Surface-Aware 6-Variant Round-Robin Footsteps (ZERO identical clones, natural heel-toe roll, PBR floor reflection) ──
     st_tile(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.36);
-      playTone(t, { type: 'sine', freq: jit(150, 0.1), freqEnd: 62, freqDur: 0.026, atk: 0.002, dec: 0.032, gain: 0.28 }, bus, v);
-      sole(t, vol, bufs.pink, 1420, 1.8, 0.34, 0.038, bus, v);
-      playNoise(bufs.crackle, t + 0.002, { filter: 'bandpass', freq: jit(2380, 0.12), q: 2.2, atk: 0.002, dec: 0.018, gain: 0.22 }, bus, v);
-      playTone(t + r(0.022, 0.034), { type: 'sine', freq: jit(1090, 0.1), atk: 0.002, dec: 0.020, gain: 0.08 }, bus, v);
+      const vi = nextRR('st_tile', 6);
+      footSide = -footSide;
+      const pan = footSide * r(0.07, 0.14);
+      const jt = r(0.0005, 0.0045);
+      const pf = [0.88, 0.96, 1.05, 0.92, 1.12, 1.01][vi];
+      const roll = [0.016, 0.022, 0.027, 0.019, 0.025, 0.021][vi];
+      const bus = makeBus(t, vol * 0.72, v, 0.42);
+      // 1. Soft sole rubber heel thump (band-limited brown noise + subtle damped sub body — never drum-machine sine!)
+      playNoise(bufs.brown, t + jt, { filter: 'lowpass', freq: jit(230 * pf, 0.14), atk: 0.002, dec: r(0.032, 0.048), gain: 0.36, pan }, bus, v);
+      playTone(t + jt + r(0.001, 0.004), { type: 'sine', freq: jit(118 * pf, 0.14), freqEnd: 54 * pf, freqDur: 0.026, atk: 0.003, dec: 0.032, gain: 0.18, pan }, bus, v);
+      // 2. Heel-to-toe glazed ceramic scuff & crisp contact transient (16..27 ms heel-toe roll)
+      sole(t + jt, vol, bufs.pink, 1480 * pf, 1.7, 0.34, roll + 0.020, bus, v);
+      playNoise(bufs.crackle, t + jt + 0.002, { filter: 'bandpass', freq: jit(2450 * pf, 0.15), q: 2.0, atk: 0.002, dec: 0.018, gain: 0.24, pan: pan * 1.2 }, bus, v);
+      // 3. Subtle glazed ceramic tile micro-ring + short tiled hall reflection
+      playTone(t + jt + roll, { type: 'sine', freq: jit(1080 * pf, 0.14), atk: 0.002, dec: 0.018, gain: 0.08, pan: -pan }, bus, v);
+      playChamberEcho(t, { gain: 0.13, taps: 2, cut: 3600, dec: 0.08 }, bus, v);
     },
     st_wet(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.44);
-      playTone(t, { type: 'sine', freq: jit(120, 0.1), freqEnd: 46, freqDur: 0.036, atk: 0.003, dec: 0.044, gain: 0.25 }, bus, v);
-      sole(t, vol, bufs.water, 1880, 1.1, 0.40, 0.115, bus, v);
-      playNoise(bufs.crackle, t + 0.006, { filter: 'bandpass', freq: jit(1620, 0.12), freqEnd: 920, freqDur: 0.095, q: 1.4, atk: 0.006, dec: 0.105, gain: 0.26 }, bus, v);
-      playBubbles(t + 0.012, 2, 480, 920, 0.055, 0.09, bus, v);
+      const vi = nextRR('st_wet', 6);
+      footSide = -footSide;
+      const pan = footSide * r(0.08, 0.16);
+      const jt = r(0.0005, 0.0045);
+      const pf = [0.89, 0.98, 1.07, 0.93, 1.13, 1.02][vi];
+      const bus = makeBus(t, vol * 0.74, v, 0.50);
+      playNoise(bufs.brown, t + jt, { filter: 'lowpass', freq: jit(195 * pf, 0.14), atk: 0.003, dec: 0.048, gain: 0.34, pan }, bus, v);
+      playTone(t + jt + r(0.001, 0.004), { type: 'sine', freq: jit(104 * pf, 0.14), freqEnd: 44, freqDur: 0.036, atk: 0.003, dec: 0.044, gain: 0.16, pan }, bus, v);
+      sole(t + jt, vol, bufs.water, 1720 * pf, 1.1, 0.42, r(0.085, 0.13), bus, v);
+      playNoise(bufs.water, t + jt + 0.006, { filter: 'bandpass', freq: jit(1580 * pf, 0.14), freqEnd: 740, freqDur: 0.095, q: 1.3, atk: 0.006, dec: 0.11, gain: 0.28, pan: -pan }, bus, v);
+      playBubbles(t + jt + 0.012, 3, 440, 1080, 0.075, 0.12, bus, v, 0.38);
+      playChamberEcho(t, { gain: 0.15, taps: 2, cut: 3400, dec: 0.09 }, bus, v);
     },
     st_metal(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.42);
-      playTone(t, { type: 'sine', freq: jit(124, 0.09), freqEnd: 48, freqDur: 0.04, atk: 0.002, dec: 0.048, gain: 0.34 }, bus, v);
-      playFM(t + 0.002, { freq: jit(350, 0.12), ratio: 2.38, index: 360, indexEnd: 2, indexDur: 0.034, atk: 0.002, dec: r(0.085, 0.125), gain: 0.24 }, bus, v);
-      sole(t, vol, bufs.pink, 1450, 1.6, 0.26, 0.054, bus, v);
+      const vi = nextRR('st_metal', 6);
+      footSide = -footSide;
+      const pan = footSide * r(0.08, 0.15);
+      const jt = r(0.0005, 0.0045);
+      const pf = [0.87, 0.96, 1.06, 0.91, 1.14, 1.02][vi];
+      const bus = makeBus(t, vol * 0.74, v, 0.48);
+      playNoise(bufs.brown, t + jt, { filter: 'lowpass', freq: jit(220 * pf, 0.14), atk: 0.002, dec: 0.052, gain: 0.36, pan }, bus, v);
+      playTone(t + jt + r(0.001, 0.004), { type: 'sine', freq: jit(112 * pf, 0.14), freqEnd: 46, freqDur: 0.040, atk: 0.002, dec: 0.048, gain: 0.20, pan }, bus, v);
+      playFM(t + jt + 0.003, {
+        freq: jit(340 * pf, 0.14),
+        ratio: [2.32, 2.48, 2.22, 2.54, 2.38, 2.18][vi],
+        index: 340, indexEnd: 2, indexDur: 0.032,
+        atk: 0.002, dec: r(0.075, 0.125), gain: 0.24, pan: -pan * 0.8,
+      }, bus, v);
+      sole(t + jt, vol, bufs.pink, 1480 * pf, 1.6, 0.28, 0.054, bus, v);
+      playChamberEcho(t, { gain: 0.16, taps: 2, cut: 3800, dec: 0.10 }, bus, v);
     },
     st_carpet(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.12);
-      playTone(t, { type: 'sine', freq: jit(86, 0.09), freqEnd: 38, freqDur: 0.046, atk: 0.006, dec: 0.056, gain: 0.28 }, bus, v);
-      playNoise(bufs.pink, t, { filter: 'lowpass', freq: jit(460, 0.12), freqEnd: 210, freqDur: 0.06, atk: 0.008, dec: 0.068, gain: 0.30 }, bus, v);
-      sole(t, vol, bufs.pink, 760, 1.1, 0.17, 0.09, bus, v);
+      const vi = nextRR('st_carpet', 6);
+      footSide = -footSide;
+      const pan = footSide * r(0.06, 0.12);
+      const jt = r(0.001, 0.005);
+      const pf = [0.88, 0.97, 1.06, 0.92, 1.11, 1.01][vi];
+      const bus = makeBus(t, vol * 0.68, v, 0.14);
+      playNoise(bufs.brown, t + jt, { filter: 'lowpass', freq: jit(180 * pf, 0.14), atk: 0.006, dec: 0.062, gain: 0.38, pan }, bus, v);
+      playNoise(bufs.pink, t + jt + 0.004, { filter: 'lowpass', freq: jit(480 * pf, 0.14), freqEnd: 195, freqDur: 0.068, atk: 0.008, dec: 0.076, gain: 0.30, pan: -pan * 0.5 }, bus, v);
+      sole(t + jt, vol, bufs.pink, 740 * pf, 1.05, 0.20, 0.088, bus, v);
     },
     st_stone(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.32);
-      playTone(t, { type: 'sine', freq: jit(112, 0.1), freqEnd: 44, freqDur: 0.042, atk: 0.002, dec: 0.048, gain: 0.36 }, bus, v);
-      sole(t, vol, bufs.pink, 760, 1.1, 0.34, 0.067, bus, v);
-      playNoise(bufs.crackle, t + 0.004, { filter: 'bandpass', freq: jit(1720, 0.12), q: 1.5, atk: 0.004, dec: 0.050, gain: 0.24 }, bus, v);
+      const vi = nextRR('st_stone', 6);
+      footSide = -footSide;
+      const pan = footSide * r(0.08, 0.15);
+      const jt = r(0.001, 0.007);
+      const pf = [0.83, 0.94, 1.09, 0.89, 1.17, 1.02][vi];
+      const roll = [0.014, 0.021, 0.028, 0.017, 0.025, 0.020][vi];
+      const bus = makeBus(t, vol * 0.76, v, 0.38);
+      // 1. Weighted rubber-on-stone thump (rich brown impact + randomized short body — never drum-machine sine!)
+      playNoise(bufs.brown, t + jt, { filter: 'lowpass', freq: jit(255 * pf, 0.16), atk: 0.002, dec: r(0.032, 0.056), gain: 0.44, pan }, bus, v);
+      playTone(t + jt + r(0.003, 0.009), { type: 'sine', freq: jit(110 * pf, 0.18), freqEnd: 46 * pf, freqDur: 0.030, atk: 0.003, dec: 0.036, gain: 0.12, pan }, bus, v);
+      // 2. Crisp mineral grit heel-toe scuff + pebble micro-crunch
+      sole(t + jt, vol, bufs.pink, 980 * pf, 1.25, 0.40, roll + 0.036, bus, v);
+      playNoise(bufs.crackle, t + jt + 0.004, { filter: 'bandpass', freq: jit(1880 * pf, 0.18), q: 1.5, atk: 0.003, dec: r(0.036, 0.062), gain: 0.34, pan: -pan }, bus, v);
+      playChamberEcho(t, { gain: 0.13, taps: 2, cut: 3000, dec: 0.08 }, bus, v);
     },
     st_wood(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.28);
-      playTone(t, { type: 'sine', freq: jit(146, 0.09), freqEnd: 76, freqDur: 0.042, atk: 0.002, dec: 0.056, gain: 0.36 }, bus, v);
-      playTone(t + 0.002, { type: 'sine', freq: jit(295, 0.1), atk: 0.002, dec: 0.040, gain: 0.20 }, bus, v);
-      sole(t, vol, bufs.pink, 680, 1.4, 0.26, 0.06, bus, v);
-      if (rng() < 0.35) {
-        playNoise(bufs.pink, t + r(0.018, 0.036), { filter: 'bandpass', freq: jit(520, 0.12), freqEnd: jit(680, 0.12), freqDur: 0.058, q: 5.0, atk: 0.008, dec: 0.058, gain: 0.09 }, bus, v);
+      const vi = nextRR('st_wood', 6);
+      footSide = -footSide;
+      const pan = footSide * r(0.07, 0.14);
+      const jt = r(0.0005, 0.0045);
+      const pf = [0.89, 0.97, 1.06, 0.93, 1.12, 1.01][vi];
+      const bus = makeBus(t, vol * 0.72, v, 0.32);
+      playNoise(bufs.brown, t + jt, { filter: 'lowpass', freq: jit(250 * pf, 0.13), atk: 0.002, dec: 0.052, gain: 0.38, pan }, bus, v);
+      playTone(t + jt + r(0.001, 0.004), { type: 'sine', freq: jit(148 * pf, 0.12), freqEnd: 74 * pf, freqDur: 0.042, atk: 0.002, dec: 0.056, gain: 0.24, pan }, bus, v);
+      playTone(t + jt + 0.003, { type: 'triangle', freq: jit(298 * pf, 0.12), atk: 0.002, dec: 0.038, gain: 0.14, pan: -pan * 0.6 }, bus, v);
+      sole(t + jt, vol, bufs.pink, 720 * pf, 1.4, 0.28, 0.058, bus, v);
+      if (vi === 1 || vi === 4) {
+        playNoise(bufs.pink, t + r(0.018, 0.036), { filter: 'bandpass', freq: jit(540 * pf, 0.12), freqEnd: jit(700 * pf, 0.12), freqDur: 0.058, q: 4.8, atk: 0.008, dec: 0.058, gain: 0.11, pan }, bus, v);
       }
     },
     st_grass(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.18);
-      playTone(t, { type: 'sine', freq: jit(78, 0.1), freqEnd: 36, freqDur: 0.044, atk: 0.007, dec: 0.052, gain: 0.24 }, bus, v);
-      sole(t, vol, bufs.white, 1820, 1.1, 0.23, 0.11, bus, v);
-      playNoise(bufs.crackle, t + 0.006, { filter: 'bandpass', freq: jit(2180, 0.12), q: 1.4, atk: 0.008, dec: 0.082, gain: 0.20 }, bus, v);
+      const vi = nextRR('st_grass', 6);
+      footSide = -footSide;
+      const pan = footSide * r(0.08, 0.16);
+      const jt = r(0.001, 0.006);
+      const pf = [0.87, 0.96, 1.08, 0.92, 1.14, 1.01][vi];
+      const bus = makeBus(t, vol * 0.88, v, 0.18);
+      playNoise(bufs.brown, t + jt, { filter: 'lowpass', freq: jit(195 * pf, 0.14), atk: 0.005, dec: 0.060, gain: 0.48, pan }, bus, v);
+      playTone(t + jt + r(0.002, 0.007), { type: 'sine', freq: jit(92 * pf, 0.15), freqEnd: 42, freqDur: 0.036, atk: 0.005, dec: 0.044, gain: 0.16, pan }, bus, v);
+      sole(t + jt, vol, bufs.pink, 1520 * pf, 1.05, 0.44, 0.11, bus, v);
+      playNoise(bufs.crackle, t + jt + 0.006, { filter: 'bandpass', freq: jit(2120 * pf, 0.15), q: 1.4, atk: 0.006, dec: 0.082, gain: 0.34, pan: -pan }, bus, v);
     },
     step(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.26);
-      playTone(t, { type: 'sine', freq: jit(118, 0.1), freqEnd: 52, freqDur: 0.035, atk: 0.002, dec: 0.042, gain: 0.28 }, bus, v);
-      sole(t, vol, bufs.pink, 880, 1.3, 0.24, 0.044, bus, v);
-      playNoise(bufs.crackle, t + 0.003, { filter: 'bandpass', freq: jit(1450, 0.12), q: 1.6, atk: 0.002, dec: 0.034, gain: 0.14 }, bus, v);
+      const vi = nextRR('step', 6);
+      footSide = -footSide;
+      const pan = footSide * r(0.07, 0.13);
+      const jt = r(0.0005, 0.004);
+      const pf = [0.88, 0.97, 1.06, 0.92, 1.12, 1.01][vi];
+      const bus = makeBus(t, vol * 0.72, v, 0.30);
+      playNoise(bufs.brown, t + jt, { filter: 'lowpass', freq: jit(220 * pf, 0.14), atk: 0.002, dec: 0.044, gain: 0.34, pan }, bus, v);
+      playTone(t + jt + r(0.001, 0.004), { type: 'sine', freq: jit(112 * pf, 0.14), freqEnd: 50, freqDur: 0.035, atk: 0.002, dec: 0.042, gain: 0.16, pan }, bus, v);
+      sole(t + jt, vol, bufs.pink, 920 * pf, 1.3, 0.28, 0.044, bus, v);
+      playNoise(bufs.crackle, t + jt + 0.003, { filter: 'bandpass', freq: jit(1520 * pf, 0.14), q: 1.6, atk: 0.002, dec: 0.034, gain: 0.18, pan: -pan }, bus, v);
     },
 
-    // ── Loot & Pickups (tactile + shimmering harmonic chimes distinct by rarity/type) ──
+    // ── Loot & Pickups (lush stereo organic harmonic bell/marimba/felt-harp — ZERO cheap arcade square beeps!) ──
     gold(t, vol, v) {
-      // Dense gold coins clinking with warm metallic shimmer
-      const bus = makeBus(t, vol, v, 0.26);
-      playNoise(bufs.pink, t, { filter: 'bandpass', freq: jit(640, 0.1), q: 1.3, atk: 0.004, dec: 0.072, gain: 0.15 }, bus, v);
-      const hits = [0, r(0.038, 0.056), r(0.088, 0.118)];
-      const base = r(1120, 1320);
+      // Dense real gold coins clinking with warm stereo metallic shimmer
+      const bus = makeBus(t, vol, v, 0.32);
+      playNoise(bufs.pink, t, { filter: 'bandpass', freq: jit(680, 0.1), q: 1.3, atk: 0.004, dec: 0.068, gain: 0.16 }, bus, v);
+      const hits = [0, r(0.036, 0.054), r(0.084, 0.114)];
+      const pans = [-0.28, 0.24, -0.14];
+      const base = r(1180, 1380);
       for (let i = 0; i < hits.length; i++) {
         const dt = t + hits[i];
         const f = jit(base * [1, 1.125, 1.25][i], 0.04);
-        playFM(dt, { freq: f, ratio: 1.74 + i * 0.03, index: f * 0.55, indexEnd: 2, indexDur: 0.024, atk: 0.002, dec: 0.11 + i * 0.028, gain: 0.24 - i * 0.02 }, bus, v);
+        playFM(dt, { freq: f, ratio: 1.74 + i * 0.03, index: f * 0.52, indexEnd: 2, indexDur: 0.022, atk: 0.002, dec: 0.13 + i * 0.032, gain: 0.28 - i * 0.02, pan: pans[i] }, bus, v);
+        playTone(dt + 0.002, { type: 'sine', freq: f * 2.004, atk: 0.003, dec: 0.09, gain: 0.08, pan: -pans[i] }, bus, v);
       }
-      playNoise(bufs.crackle, t + 0.002, { filter: 'bandpass', freq: jit(2350, 0.08), q: 2.0, atk: 0.002, dec: 0.052, gain: 0.13 }, bus, v);
+      playNoise(bufs.crackle, t + 0.002, { filter: 'bandpass', freq: jit(2450, 0.08), q: 2.0, atk: 0.002, dec: 0.052, gain: 0.14, pan: 0.18 }, bus, v);
     },
 
     emerald(t, vol, v) {
-      // Cut emerald crystal facets + singing harmonic fifth halo
-      const bus = makeBus(t, vol, v, 0.36);
-      playNoise(bufs.white, t, { filter: 'bandpass', freq: jit(2750, 0.08), q: 2.6, atk: 0.002, dec: 0.012, gain: 0.18 }, bus, v);
-      const root = r(1320, 1540);
+      // Cut emerald crystal facets + singing stereo chorus harmonic fifth halo
+      const bus = makeBus(t, vol, v, 0.44);
+      playNoise(bufs.white, t, { filter: 'bandpass', freq: jit(2850, 0.08), q: 2.4, atk: 0.002, dec: 0.012, gain: 0.18 }, bus, v);
+      const root = r(1318, 1520);
       playModal(t, [
-        { f: root, atk: 0.002, dec: 0.28, g: 0.22 },
-        { f: root * 1.5, delay: 0.032, atk: 0.002, dec: 0.26, g: 0.17 },
-        { f: Math.min(3900, root * 2.0), delay: 0.068, atk: 0.003, dec: 0.22, g: 0.11 },
-        { f: root + 7, atk: 0.003, dec: 0.22, g: 0.08 },
+        { f: root, atk: 0.002, dec: 0.34, g: 0.24, pan: -0.32 },
+        { f: root * 1.005, atk: 0.004, dec: 0.32, g: 0.18, pan: 0.32 },
+        { f: root * 1.5, delay: 0.032, atk: 0.002, dec: 0.30, g: 0.20, pan: 0.26 },
+        { f: Math.min(3950, root * 2.0), delay: 0.068, atk: 0.003, dec: 0.26, g: 0.13, pan: -0.24 },
       ], bus, v);
     },
 
     ammo(t, vol, v) {
       // Heavy brass magazine & shell box: firm mechanical latch + metallic shells + crisp rack seat
-      const bus = makeBus(t, vol, v, 0.18);
-      playTone(t, { type: 'sine', freq: jit(158, 0.07), freqEnd: 64, freqDur: 0.045, atk: 0.002, dec: 0.058, gain: 0.36 }, bus, v);
-      playFM(t + 0.012, { freq: jit(440, 0.07), ratio: 2.48, index: 440, indexDur: 0.020, atk: 0.002, dec: 0.048, gain: 0.22 }, bus, v);
-      playFM(t + r(0.068, 0.088), { freq: jit(660, 0.07), ratio: 2.72, index: 520, indexDur: 0.022, atk: 0.002, dec: 0.060, gain: 0.24 }, bus, v);
-      playNoise(bufs.crackle, t + 0.02, { filter: 'bandpass', freq: jit(2450, 0.1), q: 2.1, atk: 0.002, dec: 0.068, gain: 0.18 }, bus, v);
+      const bus = makeBus(t, vol, v, 0.22);
+      playTone(t, { type: 'sine', freq: jit(154, 0.07), freqEnd: 62, freqDur: 0.045, atk: 0.002, dec: 0.060, gain: 0.44 }, bus, v);
+      playFM(t + 0.012, { freq: jit(440, 0.07), ratio: 2.48, index: 440, indexDur: 0.020, atk: 0.002, dec: 0.048, gain: 0.26, pan: -0.18 }, bus, v);
+      playFM(t + r(0.068, 0.088), { freq: jit(660, 0.07), ratio: 2.72, index: 520, indexDur: 0.022, atk: 0.002, dec: 0.062, gain: 0.28, pan: 0.20 }, bus, v);
+      playNoise(bufs.crackle, t + 0.02, { filter: 'bandpass', freq: jit(2450, 0.1), q: 2.1, atk: 0.002, dec: 0.068, gain: 0.22 }, bus, v);
     },
 
     armor(t, vol, v) {
       // Heavy steel/ceramic plate locking onto chest + strap buckle click
-      const bus = makeBus(t, vol, v, 0.26);
-      playTone(t, { type: 'sine', freq: jit(124, 0.07), freqEnd: 48, freqDur: 0.075, atk: 0.003, dec: 0.11, gain: 0.44 }, bus, v);
+      const bus = makeBus(t, vol, v, 0.30);
+      playTone(t, { type: 'sine', freq: jit(120, 0.07), freqEnd: 46, freqDur: 0.075, atk: 0.003, dec: 0.115, gain: 0.52 }, bus, v);
       playModal(t + 0.014, [
-        { f: jit(265, 0.06), dec: 0.18, g: 0.24 },
-        { f: jit(540, 0.06), dec: 0.13, g: 0.16 },
-        { f: jit(1080, 0.07), dec: 0.08, g: 0.10 },
+        { f: jit(265, 0.06), dec: 0.20, g: 0.28, pan: -0.22 },
+        { f: jit(540, 0.06), dec: 0.14, g: 0.19, pan: 0.22 },
+        { f: jit(1080, 0.07), dec: 0.09, g: 0.12, pan: 0.0 },
       ], bus, v);
-      playFM(t + 0.09, { freq: jit(820, 0.07), ratio: 2.62, index: 500, indexDur: 0.018, atk: 0.002, dec: 0.036, gain: 0.18 }, bus, v);
+      playFM(t + 0.09, { freq: jit(840, 0.07), ratio: 2.62, index: 500, indexDur: 0.018, atk: 0.002, dec: 0.036, gain: 0.22, pan: 0.16 }, bus, v);
     },
 
     heal(t, vol, v) {
-      // Warm soothing organic harmonic bloom (Harmony felt-piano/choir inspired major-9th breath)
-      const bus = makeBus(t, vol, v, 0.42);
-      const f0 = jit(293.66, 0.02); // D4 warm tonic
-      playNoise(bufs.pink, t, { filter: 'bandpass', freq: 620, freqEnd: 1280, freqDur: 0.34, q: 1.8, pts: [[0.08, 0.16], [0.22, 0.12], [0.38, 0]] }, bus, v);
+      // Warm soothing organic felt-harp / marimba major-9th stereo chorus bloom
+      const bus = makeBus(t, vol, v, 0.50);
+      const f0 = jit(293.66, 0.015); // D4 warm tonic
+      playNoise(bufs.pink, t, { filter: 'bandpass', freq: 580, freqEnd: 1180, freqDur: 0.36, q: 1.8, pts: [[0.08, 0.16], [0.24, 0.11], [0.40, 0]] }, bus, v);
       playModal(t, [
-        { f: f0, atk: 0.022, dec: 0.48, g: 0.24 },
-        { f: f0 * 1.25, delay: 0.045, atk: 0.022, dec: 0.46, g: 0.19 },
-        { f: f0 * 1.5, delay: 0.090, atk: 0.024, dec: 0.52, g: 0.18 },
-        { f: f0 * 2.25, delay: 0.135, atk: 0.025, dec: 0.44, g: 0.11 },
+        { f: f0, atk: 0.018, dec: 0.54, g: 0.26, pan: -0.34 },
+        { f: f0 * 1.004, atk: 0.022, dec: 0.52, g: 0.18, pan: 0.34 },
+        { f: f0 * 1.25, delay: 0.042, atk: 0.018, dec: 0.50, g: 0.22, pan: 0.26 },
+        { f: f0 * 1.5, delay: 0.086, atk: 0.020, dec: 0.56, g: 0.21, pan: -0.26 },
+        { f: f0 * 2.25, delay: 0.130, atk: 0.022, dec: 0.48, g: 0.13, pan: 0.38 },
       ], bus, v);
     },
 
     upgrade(t, vol, v) {
-      // Weapon / ability unlock: tactile mechanism lock + ascending resonant harmonic chime
-      const bus = makeBus(t, vol, v, 0.44);
-      playTone(t, { type: 'sine', freq: jit(148, 0.06), freqEnd: 62, freqDur: 0.055, atk: 0.002, dec: 0.07, gain: 0.36 }, bus, v);
-      playFM(t + 0.012, { freq: jit(520, 0.05), ratio: 2.45, index: 420, indexDur: 0.024, atk: 0.002, dec: 0.06, gain: 0.22 }, bus, v);
-      const f0 = jit(440, 0.02);
-      playModal(t + 0.04, [
-        { f: f0, atk: 0.004, dec: 0.36, g: 0.22 },
-        { f: f0 * 1.5, delay: 0.055, atk: 0.004, dec: 0.42, g: 0.20 },
-        { f: f0 * 2.0, delay: 0.115, atk: 0.005, dec: 0.52, g: 0.18 },
-        { f: f0 * 3.0, delay: 0.165, atk: 0.005, dec: 0.38, g: 0.09 },
+      // Tactile mechanism lock + ascending warm stereo felt-harp harmonic chime
+      const bus = makeBus(t, vol, v, 0.52);
+      playTone(t, { type: 'sine', freq: jit(146, 0.06), freqEnd: 60, freqDur: 0.055, atk: 0.002, dec: 0.072, gain: 0.42 }, bus, v);
+      playFM(t + 0.012, { freq: jit(520, 0.05), ratio: 2.45, index: 420, indexDur: 0.024, atk: 0.002, dec: 0.062, gain: 0.24 }, bus, v);
+      const f0 = jit(440, 0.015);
+      playModal(t + 0.038, [
+        { f: f0, atk: 0.004, dec: 0.40, g: 0.24, pan: -0.34 },
+        { f: f0 * 1.004, atk: 0.006, dec: 0.38, g: 0.16, pan: 0.34 },
+        { f: f0 * 1.5, delay: 0.055, atk: 0.004, dec: 0.46, g: 0.22, pan: 0.28 },
+        { f: f0 * 2.0, delay: 0.112, atk: 0.005, dec: 0.56, g: 0.20, pan: -0.28 },
+        { f: f0 * 3.0, delay: 0.162, atk: 0.005, dec: 0.42, g: 0.11, pan: 0.40 },
       ], bus, v);
     },
 
     relic(t, vol, v) {
-      // Rare liminal cathedral relic / orb: resonant bronze-crystal bell + shimmering halo (Harmony cathedral signature)
-      const bus = makeBus(t, vol, v, 0.78);
-      const f0 = jit(220, 0.02); // A3 deep cathedral root
-      playTone(t, { type: 'sine', freq: f0 * 0.5, atk: 0.02, dec: 1.25, gain: 0.28 }, bus, v);
+      // Rare liminal cathedral relic: resonant bronze-crystal bell + wide stereo shimmer halo
+      const bus = makeBus(t, vol, v, 0.84);
+      const f0 = jit(220, 0.015);
+      playTone(t, { type: 'sine', freq: f0 * 0.5, atk: 0.02, dec: 1.35, gain: 0.32 }, bus, v);
       playModal(t, [
-        { f: f0, atk: 0.008, dec: 1.35, g: 0.26 },
-        { f: f0 * 1.5, delay: 0.04, atk: 0.012, dec: 1.18, g: 0.21 },
-        { f: f0 * 2.0, delay: 0.09, atk: 0.014, dec: 1.05, g: 0.17 },
-        { f: f0 * 2.5, delay: 0.15, atk: 0.016, dec: 0.92, g: 0.12 },
-        { f: f0 * 3.008, delay: 0.21, atk: 0.018, dec: 0.85, g: 0.09 },
+        { f: f0, atk: 0.008, dec: 1.40, g: 0.28, pan: -0.36 },
+        { f: f0 * 1.003, atk: 0.010, dec: 1.36, g: 0.22, pan: 0.36 },
+        { f: f0 * 1.5, delay: 0.04, atk: 0.012, dec: 1.24, g: 0.22, pan: 0.28 },
+        { f: f0 * 2.0, delay: 0.09, atk: 0.014, dec: 1.10, g: 0.18, pan: -0.28 },
+        { f: f0 * 2.5, delay: 0.15, atk: 0.016, dec: 0.96, g: 0.14, pan: 0.42 },
+        { f: f0 * 3.008, delay: 0.21, atk: 0.018, dec: 0.88, g: 0.10, pan: -0.42 },
       ], bus, v);
-      playNoise(bufs.pink, t, { filter: 'bandpass', freq: 1850, freqEnd: 2900, freqDur: 0.65, q: 2.2, pts: [[0.08, 0.12], [0.45, 0.08], [0.85, 0]] }, bus, v);
+      playNoise(bufs.pink, t, { filter: 'bandpass', freq: 1850, freqEnd: 2950, freqDur: 0.65, q: 2.2, pts: [[0.08, 0.14], [0.45, 0.09], [0.85, 0]] }, bus, v);
     },
 
     item(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.22);
-      playNoise(bufs.pink, t, { filter: 'bandpass', freq: jit(520, 0.1), freqEnd: jit(860, 0.1), freqDur: 0.085, q: 1.3, atk: 0.005, dec: 0.095, gain: 0.26 }, bus, v);
-      playTone(t + 0.008, { type: 'sine', freq: jit(148, 0.08), freqEnd: 62, freqDur: 0.05, atk: 0.002, dec: 0.06, gain: 0.34 }, bus, v);
-      playFM(t + r(0.014, 0.022), { freq: jit(410, 0.08), ratio: 2.58, index: 420, indexDur: 0.016, atk: 0.002, dec: 0.036, gain: 0.17 }, bus, v);
-      playFM(t + r(0.062, 0.082), { freq: jit(315, 0.07), ratio: 2.34, index: 460, indexDur: 0.022, atk: 0.002, dec: 0.062, gain: 0.24 }, bus, v);
+      const bus = makeBus(t, vol, v, 0.24);
+      playNoise(bufs.pink, t, { filter: 'bandpass', freq: jit(540, 0.1), freqEnd: jit(880, 0.1), freqDur: 0.085, q: 1.3, atk: 0.005, dec: 0.095, gain: 0.28 }, bus, v);
+      playTone(t + 0.008, { type: 'sine', freq: jit(148, 0.08), freqEnd: 62, freqDur: 0.05, atk: 0.002, dec: 0.062, gain: 0.36 }, bus, v);
+      playFM(t + r(0.014, 0.022), { freq: jit(410, 0.08), ratio: 2.58, index: 420, indexDur: 0.016, atk: 0.002, dec: 0.036, gain: 0.19, pan: -0.15 }, bus, v);
+      playFM(t + r(0.062, 0.082), { freq: jit(315, 0.07), ratio: 2.34, index: 460, indexDur: 0.022, atk: 0.002, dec: 0.062, gain: 0.26, pan: 0.15 }, bus, v);
     },
 
     chip(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.42);
+      const bus = makeBus(t, vol, v, 0.44);
       const base = jit(1080, 0.1);
       playModal(t, [
-        { f: base, dec: 0.075, g: 0.24 },
-        { f: base * 1.54, dec: 0.055, g: 0.16 },
-        { f: Math.min(2050, base * 1.89), dec: 0.04, g: 0.11 },
+        { f: base, dec: 0.075, g: 0.26, pan: -0.18 },
+        { f: base * 1.54, dec: 0.055, g: 0.18, pan: 0.18 },
+        { f: Math.min(2050, base * 1.89), dec: 0.04, g: 0.12, pan: 0 },
       ], bus, v);
-      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(1700), q: 1.2, atk: 0.002, dec: 0.065, gain: 0.34 }, bus, v);
-      playTone(t + r(0.038, 0.055), { freq: jit(1320), dec: 0.035, gain: 0.11, atk: 0.002 }, bus, v);
+      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(1750), q: 1.2, atk: 0.002, dec: 0.065, gain: 0.36 }, bus, v);
+      playTone(t + r(0.038, 0.055), { freq: jit(1320), dec: 0.035, gain: 0.12, atk: 0.002, pan: 0.22 }, bus, v);
     },
 
-    // ── Doors, Levers, Chests & 3D-UI Physical Hardware ──
-    creak(t, vol, v) {
-      // Heavy hydraulic/stone/steel facility door: latch release + hydraulic hiss + slab rumble + rail friction + bolt seat
-      const bus = makeBus(t, vol, v, 0.62);
-      const travel = r(0.60, 0.74);
-      // 1. Mechanical steel latch release + brief hydraulic pressure release
-      playFM(t, { freq: jit(240, 0.08), ratio: 2.82, index: 440, indexDur: 0.025, atk: 0.002, dec: 0.055, gain: 0.32 }, bus, v);
-      playNoise(bufs.white, t + 0.015, { filter: 'bandpass', freq: jit(2200, 0.08), freqEnd: jit(920, 0.08), freqDur: 0.16, q: 2.4, atk: 0.008, dec: 0.18, gain: 0.16 }, bus, v);
-      // 2. Massive slab travel in rails
-      playNoise(bufs.brown, t + 0.02, {
-        filter: 'lowpass', freq: jit(340, 0.08), freqEnd: jit(170, 0.08), freqDur: travel,
-        pts: [[0.06, 0.60], [travel * 0.55, 0.56], [travel * 0.88, 0.40], [travel, 0]],
+    // ── Upgraded Architectural Doors, Levers, Chests & 3D-UI Tactile Microswitches ──
+    creak(t, vol, v) { sounds.door_open(t, vol, v); },
+    door(t, vol, v) { sounds.door_open(t, vol, v); },
+
+    door_open(t, vol, v) {
+      // Heavy multi-stage architectural door opening: steel latch unclick -> pneumatic release -> stone/steel rail slide + iron groan -> cushioned frame stop + PBR chamber echo!
+      const bus = makeBus(t, vol, v, null, { directGain: 1.18, roomGain: 0.95 });
+      const travel = r(0.62, 0.78);
+      // 1. Crisp steel deadbolt latch unclick + pneumatic release
+      playModal(t, [
+        { f: jit(1420, 0.06), dec: 0.028, g: 0.24, pan: -0.12 },
+        { f: jit(2960, 0.06), dec: 0.016, g: 0.16, pan: -0.16 },
+      ], bus, v);
+      playFM(t, { freq: jit(255, 0.08), ratio: 2.82, index: 480, indexDur: 0.026, atk: 0.002, dec: 0.058, gain: 0.36, pan: -0.10 }, bus, v);
+      playNoise(bufs.pink, t + 0.018, { filter: 'bandpass', freq: jit(1950, 0.08), freqEnd: jit(820, 0.08), freqDur: 0.18, q: 2.2, atk: 0.008, dec: 0.20, gain: 0.22, pan: 0.14 }, bus, v);
+      // 2. Massive stone/hydraulic slab rumble + gritty rail friction + realistic metal/hinge groan
+      playNoise(bufs.brown, t + 0.024, {
+        filter: 'lowpass', freq: jit(320, 0.08), freqEnd: jit(155, 0.08), freqDur: travel,
+        pts: [[0.06, 0.72], [travel * 0.55, 0.66], [travel * 0.88, 0.48], [travel, 0]],
+        pan: -0.16,
       }, bus, v);
-      playNoise(bufs.pink, t + 0.025, {
-        filter: 'bandpass', freq: jit(540, 0.09),
-        freqPts: [[travel * 0.45, jit(820, 0.09)], [travel, jit(440, 0.09)]],
-        q: 2.6, pts: [[0.07, 0.25], [travel * 0.6, 0.22], [travel * 0.95, 0]],
+      playNoise(bufs.crackle, t + 0.030, {
+        filter: 'bandpass', freq: jit(680, 0.09),
+        freqPts: [[travel * 0.45, jit(1080, 0.09)], [travel, jit(520, 0.09)]],
+        q: 2.2, pts: [[0.07, 0.30], [travel * 0.62, 0.26], [travel * 0.95, 0]],
+        pan: 0.18,
       }, bus, v);
-      playTone(t + 0.04, {
-        type: 'sawtooth', freq: jit(136, 0.09),
-        freqPts: [[travel * 0.5, jit(114, 0.08)], [travel * 0.92, jit(126, 0.08)]],
-        filter: 'bandpass', filterFreq: jit(380, 0.1), filterQ: 3.8,
-        pts: [[0.09, 0.14], [travel * 0.55, 0.15], [travel * 0.92, 0]],
+      playTone(t + 0.045, {
+        type: 'sawtooth', freq: jit(118, 0.09),
+        freqPts: [[travel * 0.45, jit(96, 0.08)], [travel * 0.90, jit(112, 0.08)]],
+        filter: 'bandpass', filterFreq: jit(340, 0.1), filterQ: 4.0,
+        pts: [[0.09, 0.18], [travel * 0.55, 0.20], [travel * 0.92, 0]],
       }, bus, v);
-      // 3. Heavy seating thud + bolt catch
+      // 3. Solid cushioned frame stop thud + bolt seat + real PBR chamber echo!
       const seat = t + travel * 0.92;
-      playTone(seat, { type: 'sine', freq: jit(80, 0.07), freqEnd: 26, freqDur: 0.19, atk: 0.003, dec: 0.25, gain: 0.66 }, bus, v);
-      playFM(seat, { freq: jit(112, 0.08), ratio: 2.58, index: 280, indexDur: 0.07, atk: 0.003, dec: 0.22, gain: 0.34 }, bus, v);
-      playTone(seat + r(0.048, 0.068), { type: 'triangle', freq: jit(340, 0.09), freqEnd: jit(210, 0.09), freqDur: 0.045, atk: 0.002, dec: 0.055, gain: 0.18 }, bus, v);
+      playTone(seat, { type: 'sine', freq: jit(78, 0.07), freqEnd: 25, freqDur: 0.21, atk: 0.003, dec: 0.28, gain: 0.76 }, bus, v);
+      playFM(seat, { freq: jit(116, 0.08), ratio: 2.58, index: 310, indexDur: 0.07, atk: 0.003, dec: 0.24, gain: 0.38, pan: 0.12 }, bus, v);
+      playChamberEcho(seat, { gain: 0.38, taps: 4, cut: 2800, dec: 0.22, hallTail: true, tailDur: 0.62 }, bus, v);
     },
-    door(t, vol, v) { sounds.creak(t, vol, v); },
+
+    door_close(t, vol, v) {
+      // Heavy architectural door closing: accelerating slab slide -> solid cushioned frame slam -> decisive deadbolt lock + chamber boom!
+      const bus = makeBus(t, vol, v, null, { directGain: 1.24, roomGain: 1.05 });
+      const travel = r(0.36, 0.46);
+      playNoise(bufs.brown, t, {
+        filter: 'lowpass', freq: jit(220, 0.08), freqEnd: jit(380, 0.08), freqDur: travel,
+        pts: [[0.08, 0.42], [travel * 0.85, 0.68], [travel, 0]],
+      }, bus, v);
+      playNoise(bufs.crackle, t + 0.02, {
+        filter: 'bandpass', freq: jit(620, 0.09), freqEnd: jit(1080, 0.09), freqDur: travel,
+        q: 2.2, pts: [[0.08, 0.20], [travel * 0.88, 0.32], [travel, 0]],
+        pan: -0.14,
+      }, bus, v);
+      const slamT = t + travel * 0.94;
+      playTone(slamT, { type: 'sine', freq: jit(74, 0.06), freqEnd: 22, freqDur: 0.24, atk: 0.002, dec: 0.32, gain: 0.88 }, bus, v);
+      playNoise(bufs.pink, slamT, { filter: 'lowpass', freq: jit(1250, 0.08), freqEnd: 180, freqDur: 0.16, atk: 0.002, dec: 0.18, gain: 0.56 }, bus, v);
+      playModal(slamT + 0.028, [
+        { f: jit(1120, 0.06), dec: 0.036, g: 0.24, pan: 0.14 },
+        { f: jit(2480, 0.06), dec: 0.020, g: 0.16, pan: 0.18 },
+      ], bus, v);
+      playChamberEcho(slamT, { gain: 0.46, taps: 4, cut: 3000, dec: 0.24, hallTail: true, tailDur: 0.72 }, bus, v);
+    },
 
     lever(t, vol, v) {
       // Heavy industrial switch / iron lever throw + detent click + linkage clunk
-      const bus = makeBus(t, vol, v, 0.40);
-      playFM(t, { freq: jit(310, 0.07), ratio: 2.68, index: 480, indexDur: 0.025, atk: 0.002, dec: 0.06, gain: 0.32 }, bus, v);
-      playNoise(bufs.crackle, t + 0.02, { filter: 'bandpass', freq: jit(1120, 0.09), q: 2.2, atk: 0.004, dec: 0.09, gain: 0.24 }, bus, v);
-      playTone(t + 0.11, { type: 'sine', freq: jit(138, 0.07), freqEnd: 52, freqDur: 0.07, atk: 0.002, dec: 0.095, gain: 0.46 }, bus, v);
-      playFM(t + 0.112, { freq: jit(580, 0.07), ratio: 2.74, index: 560, indexDur: 0.022, atk: 0.002, dec: 0.055, gain: 0.24 }, bus, v);
+      const bus = makeBus(t, vol, v, null, { directGain: 1.15, roomGain: 0.52 });
+      playFM(t, { freq: jit(315, 0.07), ratio: 2.68, index: 480, indexDur: 0.025, atk: 0.002, dec: 0.062, gain: 0.38, pan: -0.12 }, bus, v);
+      playNoise(bufs.crackle, t + 0.02, { filter: 'bandpass', freq: jit(1180, 0.09), q: 2.2, atk: 0.004, dec: 0.092, gain: 0.30 }, bus, v);
+      playTone(t + 0.108, { type: 'sine', freq: jit(138, 0.07), freqEnd: 50, freqDur: 0.07, atk: 0.002, dec: 0.098, gain: 0.54 }, bus, v);
+      playModal(t + 0.110, [
+        { f: jit(1360, 0.05), dec: 0.032, g: 0.24, pan: 0.14 },
+        { f: jit(2880, 0.05), dec: 0.018, g: 0.15, pan: 0.18 },
+      ], bus, v);
+      playChamberEcho(t + 0.11, { gain: 0.22, taps: 3, cut: 3200, dec: 0.12 }, bus, v);
     },
 
     locked(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.68);
-      for (const [d, g] of [[0, 1], [0.13, 0.62], [0.29, 0.85], [0.41, 0.4]]) {
-        playTone(t + d, { type: 'sine', freq: jit(92), freqEnd: 46, freqDur: 0.05, atk: 0.002, dec: 0.16, gain: 0.5 * g }, bus, v);
+      // Heavy iron handle rattle + rigid deadbolt metallic knock + chamber ring
+      const bus = makeBus(t, vol, v, null, { directGain: 1.12, roomGain: 0.72 });
+      for (const [d, g, p] of [[0, 1, -0.14], [0.13, 0.66, 0.12], [0.28, 0.88, -0.10], [0.40, 0.44, 0.14]]) {
+        playTone(t + d, { type: 'sine', freq: jit(92), freqEnd: 44, freqDur: 0.05, atk: 0.002, dec: 0.16, gain: 0.52 * g, pan: p }, bus, v);
         playModal(t + d, [
-          { f: jit(143), dec: 0.34, g: 0.30 * g }, { f: jit(311), dec: 0.22, g: 0.16 * g },
-          { f: jit(742), dec: 0.12, g: 0.08 * g }, { f: jit(1630), dec: 0.05, g: 0.05 * g },
+          { f: jit(152), dec: 0.30, g: 0.30 * g, pan: p },
+          { f: jit(328), dec: 0.20, g: 0.18 * g, pan: -p * 0.5 },
+          { f: jit(780), dec: 0.11, g: 0.10 * g, pan: p },
+          { f: jit(1720), dec: 0.045, g: 0.07 * g, pan: p },
         ], bus, v);
       }
+      playChamberEcho(t, { gain: 0.26, taps: 3, cut: 2800, dec: 0.14 }, bus, v);
     },
 
     chest(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.50);
+      const bus = makeBus(t, vol, v, null, { directGain: 1.12, roomGain: 0.60 });
       const lift = r(0.36, 0.44);
-      playFM(t, { freq: jit(330, 0.08), ratio: 2.74, index: 480, indexDur: 0.025, atk: 0.002, dec: 0.062, gain: 0.30 }, bus, v);
-      playTone(t + 0.005, { type: 'sine', freq: jit(142, 0.07), freqEnd: 64, freqDur: 0.045, atk: 0.002, dec: 0.055, gain: 0.28 }, bus, v);
+      playFM(t, { freq: jit(340, 0.08), ratio: 2.74, index: 480, indexDur: 0.025, atk: 0.002, dec: 0.062, gain: 0.34, pan: -0.12 }, bus, v);
+      playTone(t + 0.005, { type: 'sine', freq: jit(142, 0.07), freqEnd: 62, freqDur: 0.045, atk: 0.002, dec: 0.055, gain: 0.32 }, bus, v);
       playTone(t + 0.045, {
         type: 'sawtooth', freq: jit(185, 0.09),
         freqPts: [[lift * 0.45, jit(258, 0.09)], [lift * 0.88, jit(205, 0.09)]],
         filter: 'bandpass', filterFreq: jit(680, 0.1), filterFreqEnd: jit(940, 0.1), filterDur: lift, filterQ: 4.5,
-        pts: [[0.06, 0.16], [lift * 0.5, 0.18], [lift * 0.9, 0]],
+        pts: [[0.06, 0.18], [lift * 0.5, 0.20], [lift * 0.9, 0]],
       }, bus, v);
       playNoise(bufs.crackle, t + 0.05, {
         filter: 'bandpass', freq: jit(740, 0.1), freqEnd: jit(1120, 0.1), freqDur: lift, q: 3.2,
-        pts: [[0.05, 0.18], [lift * 0.65, 0.15], [lift, 0]],
+        pts: [[0.05, 0.20], [lift * 0.65, 0.17], [lift, 0]],
       }, bus, v);
       const stopT = t + lift;
-      playTone(stopT, { type: 'sine', freq: jit(118, 0.07), freqEnd: 52, freqDur: 0.065, atk: 0.003, dec: 0.088, gain: 0.42 }, bus, v);
-      playFM(stopT + 0.015, { freq: jit(1040, 0.08), ratio: 1.76, index: 560, indexEnd: 2, indexDur: 0.028, atk: 0.002, dec: 0.15, gain: 0.16 }, bus, v);
-      playFM(stopT + r(0.065, 0.095), { freq: jit(1310, 0.08), ratio: 1.84, index: 620, indexEnd: 2, indexDur: 0.028, atk: 0.002, dec: 0.19, gain: 0.14 }, bus, v);
+      playTone(stopT, { type: 'sine', freq: jit(118, 0.07), freqEnd: 50, freqDur: 0.065, atk: 0.003, dec: 0.088, gain: 0.46 }, bus, v);
+      playFM(stopT + 0.015, { freq: jit(1080, 0.06), ratio: 1.76, index: 520, indexEnd: 2, indexDur: 0.028, atk: 0.002, dec: 0.17, gain: 0.20, pan: -0.26 }, bus, v);
+      playFM(stopT + r(0.065, 0.095), { freq: jit(1350, 0.06), ratio: 1.84, index: 580, indexEnd: 2, indexDur: 0.028, atk: 0.002, dec: 0.21, gain: 0.18, pan: 0.28 }, bus, v);
     },
 
-    // Tactile 3D-UI physical micro-switch hardware (orbital console & wrist bracelet)
+    // Tactile 3D-UI physical mechanical microswitch (2ms crisp snap + 14ms damped spring body — round-robin, ZERO shrill beep!)
     key(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.08);
-      // Bottom-out aluminum chassis thump + crisp tactile dome click
-      playTone(t, { type: 'sine', freq: jit(225, 0.05), freqEnd: 88, freqDur: 0.022, atk: 0.001, dec: 0.048, gain: 0.44 }, bus, v);
-      playNoise(bufs.white, t, { filter: 'bandpass', freq: jit(3200, 0.06), q: 2.4, atk: 0.001, dec: 0.011, gain: 0.24 }, bus, v);
-      playModal(t, [
-        { f: jit(1520, 0.05), dec: 0.026, g: 0.22 },
-        { f: jit(2780, 0.05), dec: 0.015, g: 0.13 },
-        { f: jit(640, 0.05), dec: 0.044, g: 0.14 },
+      const vi = nextRR('key', 6);
+      const sh = [0.92, 0.98, 1.05, 0.95, 1.09, 1.01][vi];
+      const jt = r(0.0002, 0.0022);
+      const pan = (vi & 1) ? 0.06 : -0.06;
+      const bus = makeBus(t, vol, v, 0.06);
+      // 1. 2ms crisp microswitch dome snap
+      playNoise(bufs.crackle, t + jt, { filter: 'bandpass', freq: jit(2850 * sh, 0.08), q: 2.2, atk: 0.001, dec: 0.009, gain: 0.36, pan }, bus, v);
+      // 2. 14ms damped spring & aluminum housing thock
+      playNoise(bufs.brown, t + jt, { filter: 'lowpass', freq: jit(420 * sh, 0.10), atk: 0.001, dec: 0.018, gain: 0.34, pan }, bus, v);
+      playTone(t + jt + 0.001, { type: 'triangle', freq: jit(230 * sh, 0.08), freqEnd: 92 * sh, freqDur: 0.016, atk: 0.001, dec: 0.022, gain: 0.26, pan }, bus, v);
+      playModal(t + jt + 0.002, [
+        { f: jit(1480 * sh, 0.06), dec: 0.016, g: 0.20, pan: -pan },
+        { f: jit(2580 * sh, 0.06), dec: 0.010, g: 0.12, pan },
       ], bus, v);
     },
     keyup(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.06);
-      // Spring-return cap top-out snap (lighter, higher than down-stroke)
-      playNoise(bufs.white, t, { filter: 'bandpass', freq: jit(3700, 0.06), q: 2.8, atk: 0.001, dec: 0.008, gain: 0.14 }, bus, v);
-      playModal(t, [
-        { f: jit(2040, 0.05), dec: 0.020, g: 0.16 },
-        { f: jit(3420, 0.05), dec: 0.011, g: 0.09 },
-        { f: jit(910, 0.05), dec: 0.026, g: 0.08 },
+      const vi = nextRR('keyup', 4);
+      const sh = [0.94, 1.0, 1.06, 0.97][vi];
+      const jt = r(0.0002, 0.0018);
+      const bus = makeBus(t, vol, v, 0.05);
+      playNoise(bufs.crackle, t + jt, { filter: 'bandpass', freq: jit(3200 * sh, 0.08), q: 2.5, atk: 0.001, dec: 0.007, gain: 0.22 }, bus, v);
+      playModal(t + jt, [
+        { f: jit(1880 * sh, 0.06), dec: 0.014, g: 0.15 },
+        { f: jit(940 * sh, 0.06), dec: 0.018, g: 0.09 },
       ], bus, v);
     },
     tick(t, vol, v) {
+      const vi = nextRR('tick', 6);
+      const sh = [0.91, 0.97, 1.04, 0.94, 1.09, 1.01][vi];
+      const jt = r(0.0002, 0.0024);
       const bus = makeBus(t, vol, v, 0.04);
-      playModal(t, [
-        { f: jit(2380, 0.05), dec: 0.009, g: 0.12 },
-        { f: jit(1240, 0.05), dec: 0.013, g: 0.07 },
+      playNoise(bufs.crackle, t + jt, { filter: 'bandpass', freq: jit(2550 * sh, 0.09), q: 2.4, atk: 0.001, dec: 0.008, gain: 0.20 }, bus, v);
+      playModal(t + jt, [
+        { f: jit(1920 * sh, 0.07), dec: 0.010, g: 0.11 },
+        { f: jit(1080 * sh, 0.07), dec: 0.014, g: 0.07 },
       ], bus, v);
     },
     raise(t, vol, v) {
       const bus = makeBus(t, vol, v, 0.18);
-      playNoise(bufs.pink, t, { filter: 'bandpass', freq: jit(680, 0.08), freqEnd: jit(1120, 0.08), freqDur: 0.15, q: 1.5, atk: 0.03, dec: 0.14, gain: 0.16 }, bus, v);
-      playTone(t, { type: 'sine', freq: jit(130), freqEnd: 190, freqDur: 0.16, atk: 0.05, dec: 0.16, gain: 0.15 }, bus, v);
-      playModal(t + 0.11, [{ f: jit(960), dec: 0.05, g: 0.07 }, { f: jit(2140), dec: 0.03, g: 0.04 }], bus, v);
+      playNoise(bufs.pink, t, { filter: 'bandpass', freq: jit(680, 0.08), freqEnd: jit(1120, 0.08), freqDur: 0.15, q: 1.5, atk: 0.03, dec: 0.14, gain: 0.18 }, bus, v);
+      playTone(t, { type: 'sine', freq: jit(130), freqEnd: 190, freqDur: 0.16, atk: 0.05, dec: 0.16, gain: 0.18 }, bus, v);
+      playModal(t + 0.11, [{ f: jit(960), dec: 0.05, g: 0.09 }, { f: jit(2140), dec: 0.03, g: 0.05 }], bus, v);
     },
     no(t, vol, v) {
       const bus = makeBus(t, vol, v, 0.12);
-      playTone(t, { type: 'sine', freq: jit(115), freqEnd: 56, freqDur: 0.032, atk: 0.002, dec: 0.042, gain: 0.30 }, bus, v);
-      playModal(t, [{ f: jit(178), dec: 0.048, g: 0.24 }, { f: jit(345), dec: 0.032, g: 0.12 }], bus, v);
+      playTone(t, { type: 'sine', freq: jit(115), freqEnd: 56, freqDur: 0.032, atk: 0.002, dec: 0.042, gain: 0.34 }, bus, v);
+      playModal(t, [{ f: jit(178), dec: 0.048, g: 0.26 }, { f: jit(345), dec: 0.032, g: 0.14 }], bus, v);
     },
     buy(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.26);
-      playModal(t, [{ f: jit(188), dec: 0.055, g: 0.24 }, { f: jit(372), dec: 0.035, g: 0.12 }], bus, v);
+      const bus = makeBus(t, vol, v, 0.28);
+      playModal(t, [{ f: jit(188), dec: 0.055, g: 0.26 }, { f: jit(372), dec: 0.035, g: 0.14 }], bus, v);
       const hits = [0.012, r(0.042, 0.054), r(0.078, 0.098)];
+      const pans = [-0.22, 0.18, -0.10];
       for (let i = 0; i < hits.length; i++) {
-        const f = jit(1020 + i * 110, 0.06);
+        const f = jit(1040 + i * 115, 0.06);
         playModal(t + hits[i], [
-          { f, dec: 0.052, g: 0.17 },
-          { f: Math.min(2200, f * 1.5), dec: 0.036, g: 0.11 },
+          { f, dec: 0.058, g: 0.20, pan: pans[i] },
+          { f: Math.min(2400, f * 1.5), dec: 0.040, g: 0.13, pan: -pans[i] },
         ], bus, v);
       }
     },
 
-    // ── Bosses, Monsters & Horror (non-goofy, low-formant cavernous dread) ──
+    // ── Spine-Chilling Nightmare Monsters & Cinematic Bosses (strictly Nightmare / Boss encounters!) ──
     roar(t, vol, v) {
-      // Terrifying abyssal boss roar: infrasonic sub drop + dual cavernous formant roar + air blast
-      const bus = makeBus(t, vol, v, 0.78);
-      playTone(t, { type: 'sine', freq: jit(48, 0.05), freqEnd: 23, freqDur: 1.45, pts: [[0.14, 0.50], [0.78, 0.40], [1.52, 0]] }, bus, v);
-      // Cavernous low chest formant
-      playVoice(t + 0.02, {
-        f0: jit(48, 0.06), f1: jit(30, 0.06), dur: 1.48,
-        F1: 175, F1End: 128, F2: 440, F2End: 310, Q1: 3.8, Q2: 4.6,
-        vibRate: 3.1, vibDepth: 3.5, rattleRate: 15, rattleDepth: 13,
-        breath: 0.48, sawGain: 0.72,
-        pts: [[0.15, 0.54], [0.58, 0.62], [1.50, 0]],
+      // TERRIFYING CINEMATIC BOSS ROAR: balanced sub-quake + FM chest growl + cutting triple-formant throat snarl + stereo hall echo!
+      const bus = makeBus(t, vol, v, null, { directGain: 1.12, roomGain: 1.15 });
+      // 1. Controlled infrasonic sub-quake (supports weight without drowning vocal formants or squashing crest!)
+      playTone(t, { type: 'sine', freq: jit(48, 0.05), freqEnd: 24, freqDur: 1.48, pts: [[0.14, 0.26], [0.68, 0.22], [1.56, 0]] }, bus, v);
+      // 2. Nonlinear FM mid-chest growl (adds terrifying grit that translates on laptop & iPad speakers!)
+      playFM(t + 0.02, {
+        freq: jit(92, 0.06), freqEnd: 48, freqDur: 1.38,
+        ratio: 1.62, index: 165, indexEnd: 35, indexDur: 1.15,
+        pts: [[0.10, 0.28], [0.46, 0.34], [1.44, 0]],
+        pan: -0.22,
       }, bus, v);
-      // Mid-throat metallic snarl overtone (adds terrifying presence without cartoonish pitch)
-      playVoice(t + 0.05, {
-        f0: jit(96, 0.06), f1: jit(58, 0.06), dur: 1.28,
-        F1: 390, F1End: 260, F2: 920, F2End: 580, Q1: 3.2, Q2: 4.0,
-        vibRate: 6.2, vibDepth: 7.5, rattleRate: 24, rattleDepth: 19,
-        breath: 0.54, sawGain: 0.44, g1: 0.62, g2: 0.34,
-        pts: [[0.18, 0.34], [0.52, 0.40], [1.30, 0]],
+      // 3. Primary deep triple-formant throat roar (215->145 Hz, 590->380 Hz, 1420->860 Hz — huge presence!)
+      playVoice(t + 0.015, {
+        f0: jit(66, 0.06), f1: jit(38, 0.06), dur: 1.50,
+        F1: 215, F1End: 145, F2: 590, F2End: 380, F3: 1420, F3End: 860,
+        Q1: 3.2, Q2: 3.8, Q3: 4.4, g1: 0.72, g2: 0.62, g3: 0.44,
+        vibRate: 3.6, vibDepth: 4.6, rattleRate: 19, rattleDepth: 18,
+        breath: 0.56, sawGain: 0.76,
+        pts: [[0.12, 0.64], [0.48, 0.72], [1.54, 0]],
+        pan: -0.16,
       }, bus, v);
-      playNoise(bufs.brown, t, { filter: 'lowpass', freq: 720, freqEnd: 210, freqDur: 1.45, pts: [[0.14, 0.54], [0.68, 0.46], [1.54, 0]] }, bus, v);
+      // 4. Secondary raspy upper-throat false-cord snarl (cuts cleanly through mix in stereo!)
+      playVoice(t + 0.04, {
+        f0: jit(132, 0.06), f1: jit(72, 0.06), dur: 1.30,
+        F1: 480, F1End: 300, F2: 1240, F2End: 740, F3: 2280, F3End: 1380,
+        Q1: 2.8, Q2: 3.4, Q3: 4.2, g1: 0.64, g2: 0.56, g3: 0.36,
+        vibRate: 7.2, vibDepth: 10.0, rattleRate: 28, rattleDepth: 26,
+        breath: 0.64, sawGain: 0.58,
+        pts: [[0.14, 0.48], [0.46, 0.56], [1.34, 0]],
+        pan: 0.26,
+      }, bus, v);
+      // 5. Gravelly vocal roar air + huge reverberant chamber echo tail
+      playNoise(bufs.pink, t + 0.03, { filter: 'bandpass', freq: 860, freqEnd: 290, freqDur: 1.44, q: 0.95, pts: [[0.12, 0.46], [0.54, 0.40], [1.48, 0]] }, bus, v);
+      playChamberEcho(t + 0.08, { gain: 0.54, taps: 5, cut: 3400, dec: 0.34, hallTail: true, tailDur: 1.32, tailCut: 1150, hallTailGain: 0.80 }, bus, v);
     },
 
     boss_telegraph(t, vol, v) {
-      // Dreadful attack windup: sub-bass intake + ominous dark brass swell + structural groan
-      const bus = makeBus(t, vol, v, 0.74);
-      const dur = 0.85;
-      playTone(t, { type: 'sine', freq: jit(34, 0.05), freqEnd: jit(66, 0.05), freqDur: dur * 0.82, pts: [[dur * 0.72, 0.54], [dur, 0]] }, bus, v);
-      playTone(t + 0.04, {
+      // Dreadful attack windup: infrasonic intake + dark warhorn brass swell + grinding structural tension
+      const bus = makeBus(t, vol, v, null, { directGain: 1.06, roomGain: 0.98 });
+      const dur = 0.88;
+      playTone(t, { type: 'sine', freq: jit(38, 0.05), freqEnd: jit(74, 0.05), freqDur: dur * 0.84, pts: [[dur * 0.72, 0.34], [dur, 0]] }, bus, v);
+      playTone(t + 0.03, {
         type: 'sawtooth', freq: jit(65.4, 0.03), freqEnd: jit(61.7, 0.03), freqDur: dur,
-        filter: 'lowpass', filterFreq: 180, filterFreqEnd: 740, filterDur: dur * 0.8, filterQ: 2.8,
-        pts: [[dur * 0.75, 0.38], [dur, 0]],
+        filter: 'lowpass', filterFreq: 240, filterFreqEnd: 1240, filterDur: dur * 0.82, filterQ: 2.4,
+        pts: [[dur * 0.76, 0.44], [dur, 0]], pan: -0.24,
+      }, bus, v);
+      playTone(t + 0.04, {
+        type: 'sawtooth', freq: jit(98.0, 0.03), freqEnd: jit(92.5, 0.03), freqDur: dur,
+        filter: 'bandpass', filterFreq: 420, filterFreqEnd: 1520, filterDur: dur * 0.82, filterQ: 2.0,
+        pts: [[dur * 0.76, 0.34], [dur, 0]], pan: 0.26,
       }, bus, v);
       playNoise(bufs.pink, t, {
-        filter: 'bandpass', freq: jit(220, 0.08), freqEnd: jit(760, 0.08), freqDur: dur * 0.85,
-        q: 2.6, pts: [[dur * 0.65, 0.36], [dur, 0]],
+        filter: 'bandpass', freq: jit(280, 0.08), freqEnd: jit(1080, 0.08), freqDur: dur * 0.85,
+        q: 2.0, pts: [[dur * 0.65, 0.36], [dur, 0]],
       }, bus, v);
     },
 
     growl(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.58);
-      playVoice(t, {
-        f0: jit(52, 0.06), f1: jit(40, 0.06), dur: 0.88,
-        F1: 220, F2: 520, Q1: 3.8, Q2: 4.8,
-        vibRate: 3.8, vibDepth: 3.0, rattleRate: 17, rattleDepth: 12,
-        breath: 0.38, sawGain: 0.64,
-        pts: [[0.14, 0.38], [0.46, 0.48], [0.90, 0]],
+      // Menacing chest dread + nonlinear FM vocal-tract predator growl + chamber tail
+      const bus = makeBus(t, vol, v, null, { directGain: 1.04, roomGain: 0.84 });
+      playTone(t, { type: 'sine', freq: jit(42, 0.05), freqEnd: 31, freqDur: 0.90, pts: [[0.14, 0.24], [0.52, 0.20], [0.94, 0]] }, bus, v);
+      playFM(t + 0.02, {
+        freq: jit(72, 0.06), freqEnd: 48, freqDur: 0.88,
+        ratio: 1.58, index: 118, indexEnd: 26, indexDur: 0.75,
+        pts: [[0.12, 0.26], [0.46, 0.32], [0.90, 0]], pan: -0.20,
       }, bus, v);
-      playNoise(bufs.brown, t, { filter: 'lowpass', freq: 360, pts: [[0.16, 0.30], [0.52, 0.34], [0.92, 0]] }, bus, v);
+      playVoice(t, {
+        f0: jit(62, 0.06), f1: jit(42, 0.06), dur: 0.92,
+        F1: 250, F2: 640, F3: 1460, Q1: 3.2, Q2: 3.8, Q3: 4.5, g1: 0.74, g2: 0.56, g3: 0.34,
+        vibRate: 4.4, vibDepth: 4.2, rattleRate: 20, rattleDepth: 18,
+        breath: 0.44, sawGain: 0.72,
+        pts: [[0.12, 0.48], [0.46, 0.58], [0.94, 0]], pan: 0.18,
+      }, bus, v);
+      playNoise(bufs.brown, t, { filter: 'lowpass', freq: 480, pts: [[0.16, 0.28], [0.52, 0.30], [0.94, 0]] }, bus, v);
+      playChamberEcho(t + 0.08, { gain: 0.30, taps: 3, cut: 2400, dec: 0.24, hallTail: true, tailDur: 0.68 }, bus, v);
     },
 
     slam(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.76);
-      playTone(t, { type: 'sine', freq: jit(72, 0.06), freqEnd: 19, freqDur: 0.36, atk: 0.002, dec: 0.42, gain: 0.80 }, bus, v);
+      // EARTH-SHAKING BOSS SLAM: sub-bass shock drop + stone/masonry fracture + stereo rubble + massive chamber slapback!
+      const bus = makeBus(t, vol, v, null, { directGain: 1.56, roomGain: 1.42 });
+      playTone(t, { type: 'sine', freq: jit(74, 0.06), freqEnd: 18, freqDur: 0.42, atk: 0.002, dec: 0.50, gain: 1.12 }, bus, v);
+      playNoise(bufs.gunpowder, t, { filter: 'bandpass', freq: jit(1180, 0.08), freqEnd: 240, freqDur: 0.16, q: 0.85, atk: 0.002, dec: 0.18, gain: 0.86 }, bus, v);
       playModal(t, [
-        { f: jit(92), dec: 0.18, g: 0.26 },
-        { f: jit(182), dec: 0.12, g: 0.16 },
-        { f: jit(312), dec: 0.08, g: 0.10 },
+        { f: jit(96), dec: 0.20, g: 0.36, pan: -0.18 },
+        { f: jit(195), dec: 0.14, g: 0.24, pan: 0.18 },
+        { f: jit(360), dec: 0.09, g: 0.16, pan: -0.10 },
       ], bus, v);
-      playNoise(bufs.pink, t, { filter: 'lowpass', freq: jit(1420), freqEnd: 220, freqDur: 0.28, atk: 0.003, dec: 0.32, gain: 0.56 }, bus, v);
-      playNoise(bufs.crackle, t + 0.015, { filter: 'bandpass', freq: jit(1250), q: 1.4, atk: 0.005, dec: 0.24, gain: 0.32 }, bus, v);
+      playNoise(bufs.pink, t, { filter: 'lowpass', freq: jit(1680), freqEnd: 210, freqDur: 0.34, atk: 0.003, dec: 0.38, gain: 0.76 }, bus, v);
+      playNoise(bufs.crackle, t + 0.012, { filter: 'bandpass', freq: jit(1480), q: 1.4, atk: 0.004, dec: 0.28, gain: 0.52, pan: 0.24 }, bus, v);
+      scatter(t + 0.08, jit(1420, 0.14), 0.26, bus, v, -0.45);
+      playChamberEcho(t, { gain: 0.74, taps: 5, cut: 3400, dec: 0.28, hallTail: true, tailDur: 1.05, hallTailGain: 0.92 }, bus, v);
     },
 
     hstep(t, vol, v) {
-      // Towering nightmare hunter: heavy bare-flesh slab impact + delayed bone-claw tile clicks
-      const bus = makeBus(t, vol, v, 0.70);
-      playTone(t, { type: 'sine', freq: jit(64, 0.08), freqEnd: 26, freqDur: 0.14, atk: 0.003, dec: 0.22, gain: 0.80 }, bus, v);
-      playNoise(bufs.pink, t, { filter: 'bandpass', freq: jit(270, 0.1), freqEnd: 110, freqDur: 0.08, q: 1.1, atk: 0.002, dec: 0.09, gain: 0.38 }, bus, v);
-      playTone(t + 0.004, { type: 'triangle', freq: jit(106, 0.09), freqEnd: 46, freqDur: 0.07, atk: 0.003, dec: 0.095, gain: 0.20 }, bus, v);
-      const claws = rng() < 0.45 ? 3 : 2;
+      // Heavy irregular stalking hunter footstep echoing down dark tiled corridors!
+      const vi = nextRR('hstep', 4);
+      const side = (vi & 1) ? 0.18 : -0.18;
+      const bus = makeBus(t, vol, v, null, { directGain: 1.18, roomGain: 1.10 });
+      playTone(t, { type: 'sine', freq: jit(66, 0.08), freqEnd: 24, freqDur: 0.16, atk: 0.003, dec: 0.24, gain: 0.84, pan: side * 0.5 }, bus, v);
+      playNoise(bufs.brown, t, { filter: 'lowpass', freq: jit(340, 0.1), freqEnd: 115, freqDur: 0.11, atk: 0.002, dec: 0.12, gain: 0.52, pan: side }, bus, v);
+      playTone(t + 0.004, { type: 'triangle', freq: jit(118, 0.09), freqEnd: 46, freqDur: 0.075, atk: 0.003, dec: 0.10, gain: 0.28 }, bus, v);
+      const claws = rng() < 0.5 ? 3 : 2;
       const cPts = [];
-      let dt = r(0.052, 0.082);
+      let dt = r(0.048, 0.078);
       for (let i = 0; i < claws; i++) {
-        cPts.push([dt, 0], [dt + 0.003, r(0.13, 0.19)], [dt + r(0.020, 0.028), 0]);
-        dt += r(0.028, 0.044);
+        cPts.push([dt, 0], [dt + 0.003, r(0.18, 0.26)], [dt + r(0.018, 0.026), 0]);
+        dt += r(0.026, 0.042);
       }
-      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(2250, 0.12), freqEnd: jit(2750, 0.12), freqDur: dt, q: 3.1, pts: cPts }, bus, v);
+      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(2250, 0.12), freqEnd: jit(2750, 0.12), freqDur: dt, q: 2.8, pts: cPts, pan: -side }, bus, v);
+      playChamberEcho(t, { gain: 0.36, taps: 4, cut: 2800, dec: 0.18, hallTail: true, tailDur: 0.48 }, bus, v);
     },
 
     hbreath(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.62);
-      const inDur = r(0.72, 0.94);
-      const pause = r(0.08, 0.16);
+      // Uncanny close-proximity wet guttural predator rasp (completely distinct from human `pant` — zero harsh white static!)
+      const bus = makeBus(t, vol, v, null, { directGain: 1.05, roomGain: 0.85 });
+      const inDur = r(0.70, 0.92);
+      const pause = r(0.09, 0.17);
       const exStart = t + inDur + pause;
       const exDur = r(0.95, 1.24);
-      playNoise(bufs.pink, t, {
-        filter: 'bandpass', freq: jit(430, 0.09), freqEnd: jit(710, 0.09), freqDur: inDur, q: 4.8,
-        pts: [[inDur * 0.18, 0.20], [inDur * 0.48, 0.36], [inDur * 0.72, 0.28], [inDur * 0.92, 0.10], [inDur, 0]],
+      // 1. Slow hollow nasal/throat predator inhale (two warm low-mid formants, strictly LP < 2.2 kHz)
+      playNoise(bufs.brown, t, {
+        filter: 'bandpass', freq: jit(340, 0.08), freqEnd: jit(540, 0.08), freqDur: inDur, q: 3.4,
+        filter2: 'lowpass', freq2: 1900,
+        pts: [[inDur * 0.22, 0.26], [inDur * 0.52, 0.42], [inDur * 0.78, 0.28], [inDur, 0]],
+        pan: -0.14,
       }, bus, v);
       playNoise(bufs.pink, t + 0.04, {
-        filter: 'bandpass', freq: jit(1180, 0.1), freqEnd: jit(1680, 0.1), freqDur: inDur * 0.9, q: 6.2,
-        pts: [[inDur * 0.24, 0.14], [inDur * 0.54, 0.24], [inDur * 0.88, 0]],
+        filter: 'bandpass', freq: jit(920, 0.09), freqEnd: jit(1280, 0.09), freqDur: inDur * 0.88, q: 4.6,
+        filter2: 'lowpass', freq2: 2100,
+        pts: [[inDur * 0.26, 0.16], [inDur * 0.54, 0.26], [inDur * 0.88, 0]],
+        pan: 0.14,
       }, bus, v);
+      // 2. Wet guttural triple-formant predator exhale with low false-cord rattle
       playVoice(exStart, {
-        f0: jit(44, 0.08), f1: jit(28, 0.08), dur: exDur,
-        F1: jit(270, 0.08), F1End: jit(200, 0.08), F2: jit(670, 0.09), F2End: jit(480, 0.09),
-        Q1: 4.4, Q2: 5.6, vibRate: r(2.4, 3.8), vibDepth: r(2.5, 4.5),
-        rattleRate: r(17, 24), rattleDepth: r(12, 18), breath: 0.68, sawGain: 0.36,
-        pts: [[0.14, 0.40], [exDur * 0.45, 0.36], [exDur * 0.78, 0.20], [exDur, 0]],
+        f0: jit(44, 0.08), f1: jit(26, 0.08), dur: exDur,
+        F1: jit(245, 0.08), F1End: jit(180, 0.08), F2: jit(610, 0.08), F2End: jit(420, 0.08), F3: jit(1180, 0.08), F3End: jit(820, 0.08),
+        Q1: 4.0, Q2: 4.8, Q3: 5.4, g1: 0.76, g2: 0.44, g3: 0.22,
+        vibRate: r(2.4, 3.8), vibDepth: r(2.8, 4.8),
+        rattleRate: r(18, 26), rattleDepth: r(15, 22), breath: 0.62, sawGain: 0.48,
+        pts: [[0.14, 0.54], [exDur * 0.46, 0.48], [exDur * 0.78, 0.26], [exDur, 0]],
       }, bus, v);
     },
 
     hscream(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.84);
-      const dur = r(1.24, 1.46);
-      playTone(t, { type: 'sine', freq: jit(86, 0.07), freqEnd: 32, freqDur: 0.24, atk: 0.004, dec: 0.32, gain: 0.64 }, bus, v);
-      playNoise(bufs.pink, t, {
-        filter: 'bandpass', freq: jit(420, 0.1),
-        freqPts: [[0.08, jit(1720, 0.08)], [dur * 0.6, jit(1450, 0.08)], [dur, jit(620, 0.08)]],
-        q: 1.9, pts: [[0.055, 0.46], [0.22, 0.50], [dur * 0.68, 0.34], [dur, 0]],
+      // BLOOD-CURDLING NIGHTMARE PREDATOR/BANSHEE SHRIEK: multi-formant shriek + dissonant pitch-bent metallic scrape + huge cavernous chamber echo!
+      const bus = makeBus(t, vol, v, null, { directGain: 1.14, roomGain: 1.20 });
+      const dur = r(1.30, 1.54);
+      // 1. Shock impact sub-punch
+      playTone(t, { type: 'sine', freq: jit(82, 0.07), freqEnd: 28, freqDur: 0.26, atk: 0.004, dec: 0.34, gain: 0.56 }, bus, v);
+      // 2. Dissonant pitch-bent metallic predator scrape (tritone/inharmonic FM screech panned wide!)
+      playFM(t + 0.03, {
+        freq: jit(940, 0.07),
+        freqPts: [[0.16, jit(1480, 0.07)], [0.58, jit(1120, 0.07)], [dur * 0.92, jit(620, 0.08)]],
+        ratio: 1.414,
+        index: 620, indexEnd: 85, indexDur: dur * 0.85,
+        pts: [[0.08, 0.24], [0.42, 0.28], [dur * 0.92, 0]],
+        pan: 0.38,
       }, bus, v);
-      const peakF = jit(650, 0.09);
+      // 3. Primary banshee vocal-tract shriek (3 formants, wild vibrato + false-cord tear)
+      const peakF = jit(690, 0.08);
       playVoice(t + 0.02, {
-        f0: jit(305, 0.08), dur,
-        fPts: [[0.12, peakF], [0.34, peakF * r(1.06, 1.15)], [0.52, peakF * r(0.76, 0.86)], [0.78, peakF * r(0.95, 1.08)], [dur, jit(330, 0.1)]],
-        F1: jit(740, 0.08), F1Pts: [[0.18, jit(1120, 0.08)], [dur, jit(750, 0.08)]],
-        F2: jit(1600, 0.08), F2Pts: [[0.22, jit(2200, 0.06)], [dur, jit(1400, 0.08)]],
-        Q1: 3.4, Q2: 4.2, vibRate: r(9.5, 13.0), vibDepth: r(24, 38), rattleRate: r(28, 38), rattleDepth: r(42, 62),
-        breath: 0.72, sawGain: 0.54, g1: 0.74, g2: 0.38,
-        pts: [[0.07, 0.62], [0.42, 0.58], [0.85, 0.46], [dur, 0]],
+        f0: jit(320, 0.08), dur,
+        fPts: [[0.11, peakF], [0.34, peakF * r(1.08, 1.18)], [0.52, peakF * r(0.74, 0.84)], [0.78, peakF * r(0.96, 1.10)], [dur, jit(310, 0.1)]],
+        F1: jit(760, 0.08), F1Pts: [[0.18, jit(1180, 0.08)], [dur, jit(720, 0.08)]],
+        F2: jit(1620, 0.08), F2Pts: [[0.22, jit(2350, 0.06)], [dur, jit(1350, 0.08)]],
+        F3: jit(2650, 0.06), F3End: jit(1850, 0.08),
+        Q1: 3.2, Q2: 3.8, Q3: 4.5, g1: 0.72, g2: 0.44, g3: 0.24,
+        vibRate: r(10.0, 14.0), vibDepth: r(26, 42), rattleRate: r(28, 40), rattleDepth: r(44, 64),
+        breath: 0.64, sawGain: 0.56,
+        pts: [[0.06, 0.62], [0.42, 0.56], [0.85, 0.44], [dur, 0]],
+        pan: -0.24,
       }, bus, v);
+      // 4. Abyssal guttural under-roar layer
       playVoice(t + 0.015, {
-        f0: jit(104, 0.08), f1: jit(50, 0.08), dur: dur + 0.08,
-        F1: jit(330, 0.08), F1End: jit(205, 0.08), F2: jit(760, 0.08), F2End: jit(470, 0.08),
-        Q1: 3.2, Q2: 4.0, vibRate: r(5, 7.5), vibDepth: r(7, 12), rattleRate: r(19, 26), rattleDepth: r(16, 24),
-        breath: 0.52, sawGain: 0.64,
-        pts: [[0.09, 0.56], [0.55, 0.48], [dur + 0.06, 0]],
+        f0: jit(102, 0.08), f1: jit(46, 0.08), dur: dur + 0.10,
+        F1: jit(320, 0.08), F1End: jit(195, 0.08), F2: jit(760, 0.08), F2End: jit(460, 0.08),
+        Q1: 3.2, Q2: 4.0, vibRate: r(5, 7.5), vibDepth: r(8, 14), rattleRate: r(20, 28), rattleDepth: r(18, 26),
+        breath: 0.46, sawGain: 0.58,
+        pts: [[0.08, 0.48], [0.55, 0.42], [dur + 0.08, 0]],
+        pan: 0.18,
       }, bus, v);
+      // 5. Huge cavernous tiled-hall scream echo tail!
+      playChamberEcho(t + 0.06, { gain: 0.56, taps: 5, cut: 4200, dec: 0.34, hallTail: true, tailDur: 1.40, tailCut: 1450, hallTailGain: 0.80 }, bus, v);
     },
 
     hurt(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.22);
-      playTone(t, { type: 'sine', freq: jit(118), freqEnd: 44, freqDur: 0.075, atk: 0.002, dec: 0.09, gain: 0.56 }, bus, v);
+      const bus = makeBus(t, vol, v, null, { directGain: 1.24, roomGain: 0.28 });
+      playTone(t, { type: 'sine', freq: jit(118), freqEnd: 42, freqDur: 0.075, atk: 0.002, dec: 0.095, gain: 0.68 }, bus, v);
       playVoice(t + 0.01, {
-        f0: jit(116), f1: jit(76), dur: 0.17, F1: 420, F2: 930, Q1: 4.5, Q2: 5.5,
-        vibRate: 5.5, vibDepth: 4, breath: 0.36, sawGain: 0.50,
-        pts: [[0.018, 0.42], [0.065, 0.30], [0.18, 0]],
+        f0: jit(114), f1: jit(74), dur: 0.17, F1: 420, F2: 920, Q1: 4.2, Q2: 5.2,
+        vibRate: 5.5, vibDepth: 4, breath: 0.34, sawGain: 0.54,
+        pts: [[0.018, 0.48], [0.065, 0.34], [0.18, 0]],
       }, bus, v);
     },
 
     die(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.42);
-      playTone(t, { type: 'sine', freq: jit(98), freqEnd: 44, freqDur: 0.065, atk: 0.003, dec: 0.08, gain: 0.36 }, bus, v);
-      playTone(t + 0.13, { type: 'sine', freq: jit(112), freqEnd: 34, freqDur: 0.11, atk: 0.003, dec: 0.135, gain: 0.56 }, bus, v);
-      playNoise(bufs.pink, t + 0.13, { filter: 'bandpass', freq: jit(680), freqEnd: 260, freqDur: 0.09, q: 1.4, atk: 0.004, dec: 0.10, gain: 0.30 }, bus, v);
+      const bus = makeBus(t, vol, v, null, { directGain: 1.20, roomGain: 0.55 });
+      playTone(t, { type: 'sine', freq: jit(98), freqEnd: 42, freqDur: 0.065, atk: 0.003, dec: 0.08, gain: 0.44 }, bus, v);
+      playTone(t + 0.13, { type: 'sine', freq: jit(110), freqEnd: 32, freqDur: 0.12, atk: 0.003, dec: 0.145, gain: 0.68 }, bus, v);
+      playNoise(bufs.pink, t + 0.13, { filter: 'bandpass', freq: jit(680), freqEnd: 240, freqDur: 0.095, q: 1.4, atk: 0.004, dec: 0.105, gain: 0.36 }, bus, v);
       playVoice(t + 0.03, {
-        f0: jit(106), f1: jit(52), dur: 0.65, F1: 440, F1End: 280, F2: 900, F2End: 620,
-        vibRate: 4.2, vibDepth: 3.5, breath: 0.48, sawGain: 0.42,
-        pts: [[0.05, 0.38], [0.28, 0.25], [0.78, 0]],
+        f0: jit(104), f1: jit(50), dur: 0.65, F1: 430, F1End: 260, F2: 880, F2End: 580,
+        vibRate: 4.2, vibDepth: 3.5, breath: 0.44, sawGain: 0.46,
+        pts: [[0.05, 0.46], [0.28, 0.30], [0.78, 0]],
       }, bus, v);
     },
 
     mdie(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.48);
-      playModal(t, [{ f: jit(370), dec: 0.04, g: 0.24, type: 'triangle' }], bus, v);
-      playModal(t + r(0.08, 0.105), [{ f: jit(740), dec: 0.035, g: 0.18 }], bus, v);
-      playNoise(bufs.crackle, t + 0.02, { filter: 'bandpass', freq: jit(920), freqEnd: 310, freqDur: 0.35, q: 1.8, atk: 0.015, dec: 0.38, gain: 0.42 }, bus, v);
+      const bus = makeBus(t, vol, v, null, { directGain: 1.18, roomGain: 0.65 });
+      playModal(t, [{ f: jit(370), dec: 0.045, g: 0.30, type: 'triangle', pan: -0.16 }], bus, v);
+      playModal(t + r(0.08, 0.105), [{ f: jit(740), dec: 0.040, g: 0.22, pan: 0.16 }], bus, v);
+      playNoise(bufs.crackle, t + 0.02, { filter: 'bandpass', freq: jit(960), freqEnd: 310, freqDur: 0.36, q: 1.7, atk: 0.015, dec: 0.38, gain: 0.48 }, bus, v);
       playVoice(t + 0.015, {
-        f0: jit(138), f1: jit(46), dur: 0.56, F1: 350, F1End: 230, F2: 790, F2End: 520,
-        vibRate: 5, vibDepth: 4, rattleRate: 24, rattleDepth: 16, breath: 0.36, sawGain: 0.56,
-        pts: [[0.04, 0.44], [0.26, 0.28], [0.58, 0]],
+        f0: jit(138), f1: jit(44), dur: 0.58, F1: 350, F1End: 220, F2: 800, F2End: 510,
+        vibRate: 5, vibDepth: 4.5, rattleRate: 24, rattleDepth: 18, breath: 0.38, sawGain: 0.62,
+        pts: [[0.04, 0.54], [0.26, 0.34], [0.60, 0]],
+      }, bus, v);
+      playChamberEcho(t + 0.04, { gain: 0.28, taps: 3, cut: 2600, dec: 0.18 }, bus, v);
+    },
+
+    // ── Completely Revamped Organic Human Breathing (ZERO harsh white-noise / static gasps!) ──
+    pant(t, vol, v) {
+      // Subtle, 1:1 realistic human exertion breath: smooth slow asymmetric inhale/exhale arc,
+      // warm dual vocal-tract formants (chest/throat 410..500 Hz + open mouth 1180..1460 Hz)
+      // with strict 2.4 kHz high-cut ceiling so zero static/hiss ever enters the mix!
+      const vi = nextRR('pant', 4);
+      const sh = [0.95, 1.0, 1.05, 0.97][vi];
+      const bus = makeBus(t, vol * 0.88, v, 0.08);
+      const inDur = r(0.20, 0.26);
+      const pause = r(0.055, 0.085);
+      const exStart = t + inDur + pause;
+      const exDur = r(0.28, 0.38);
+
+      // Soft inhale: warm chest/throat formant (420->490 Hz) + gentle mouth air (1240->1480 Hz), strict LP 2.4 kHz
+      playNoise(bufs.brown, t, {
+        filter: 'bandpass', freq: jit(415 * sh, 0.06), freqEnd: jit(495 * sh, 0.06), freqDur: inDur, q: 2.3,
+        filter2: 'lowpass', freq2: 2200,
+        pts: [[inDur * 0.32, 0.28], [inDur * 0.62, 0.42], [inDur * 0.88, 0.20], [inDur, 0]],
+      }, bus, v);
+      playNoise(bufs.pink, t + 0.015, {
+        filter: 'bandpass', freq: jit(1240 * sh, 0.06), freqEnd: jit(1480 * sh, 0.06), freqDur: inDur * 0.9, q: 3.0,
+        filter2: 'lowpass', freq2: 2450,
+        pts: [[inDur * 0.35, 0.16], [inDur * 0.65, 0.24], [inDur * 0.90, 0]],
+      }, bus, v);
+
+      // Gentle warm exhale: relaxed throat resonance (460->370 Hz) + soft mouth breath (1180->920 Hz), strict LP 2.3 kHz
+      playNoise(bufs.brown, exStart, {
+        filter: 'bandpass', freq: jit(465 * sh, 0.06), freqEnd: jit(365 * sh, 0.06), freqDur: exDur, q: 2.2,
+        filter2: 'lowpass', freq2: 2100,
+        pts: [[exDur * 0.22, 0.46], [exDur * 0.52, 0.38], [exDur * 0.82, 0.18], [exDur, 0]],
+      }, bus, v);
+      playNoise(bufs.pink, exStart + 0.01, {
+        filter: 'bandpass', freq: jit(1180 * sh, 0.06), freqEnd: jit(910 * sh, 0.06), freqDur: exDur * 0.92, q: 2.8,
+        filter2: 'lowpass', freq2: 2350,
+        pts: [[exDur * 0.20, 0.24], [exDur * 0.48, 0.18], [exDur * 0.86, 0]],
       }, bus, v);
     },
 
-    pant(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.08);
-      const a = r(0.20, 0.27), b = t + a + 0.05, c = r(0.30, 0.40);
-      playNoise(bufs.pink, t, { filter: 'bandpass', freq: jit(1250, 0.08), freqEnd: jit(1900, 0.08), freqDur: a, q: 1.5, pts: [[a * 0.4, 0.30], [a * 0.8, 0.22], [a, 0]] }, bus, v);
-      playNoise(bufs.pink, b, { filter: 'bandpass', freq: jit(980, 0.08), freqEnd: jit(520, 0.08), freqDur: c, q: 1.3, pts: [[c * 0.18, 0.46], [c * 0.5, 0.26], [c, 0]] }, bus, v);
-      playNoise(bufs.brown, b, { filter: 'lowpass', freq: 420, q: 0.8, pts: [[c * 0.2, 0.20], [c, 0]] }, bus, v);
+    swim_breath(t, vol, v) {
+      // Crisp realistic surface-break recovery gasp after being underwater: warm vocal-tract intake + water droplets shedding
+      const bus = makeBus(t, vol * 0.72, v, 0.24);
+      const inDur = r(0.24, 0.32);
+      const exStart = t + inDur + 0.08;
+      const exDur = r(0.32, 0.42);
+      // Fresh organic air intake (throat + mouth vocal-tract formants, LP < 2.6 kHz — zero static!)
+      playNoise(bufs.brown, t, {
+        filter: 'bandpass', freq: jit(450, 0.06), freqEnd: jit(580, 0.06), freqDur: inDur, q: 2.2,
+        filter2: 'lowpass', freq2: 2400,
+        pts: [[inDur * 0.20, 0.34], [inDur * 0.55, 0.38], [inDur, 0]],
+      }, bus, v);
+      playNoise(bufs.pink, t + 0.01, {
+        filter: 'bandpass', freq: jit(1340, 0.06), freqEnd: jit(1620, 0.06), freqDur: inDur * 0.9, q: 2.9,
+        filter2: 'lowpass', freq2: 2600,
+        pts: [[inDur * 0.22, 0.18], [inDur * 0.55, 0.20], [inDur * 0.92, 0]],
+      }, bus, v);
+      // Soft recovery exhale
+      playNoise(bufs.brown, exStart, {
+        filter: 'bandpass', freq: jit(440, 0.06), freqEnd: jit(340, 0.06), freqDur: exDur, q: 2.2,
+        filter2: 'lowpass', freq2: 2100,
+        pts: [[exDur * 0.24, 0.22], [exDur * 0.62, 0.15], [exDur, 0]],
+      }, bus, v);
+      // Tiny droplets running off face into water
+      playBubbles(t + 0.04, 3, 620, 1380, 0.28, 0.10, bus, v, 0.44);
     },
 
     beat(t, vol, v) {
@@ -1912,6 +2613,148 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       playFM(t, { freq: f0, freqEnd: f0 * drift, freqDur: dur, ratio: 2.46, index: f0 * 1.1, indexEnd: 3, indexDur: dur * 0.55, pts: [[0.05, 0.26], [dur * 0.35, 0.24], [dur, 0]] }, bus, v);
       playTone(t + 0.01, { type: 'sine', freq: f0 * 2.018, freqEnd: f0 * 2.018 * drift, freqDur: dur, pts: [[0.06, 0.13], [dur * 0.45, 0.10], [dur * 0.9, 0]] }, bus, v);
     },
+
+    // ── 1:1 Photorealistic Building, HVAC Ventilation & Subterranean Chamber Foley ──
+    vent(t, vol, v) {
+      // Realistic overhead HVAC ventilation duct rush + subtle 50/100/150 Hz blower hum + metallic duct resonance
+      const bus = makeBus(t, vol, v, 0.62);
+      const dur = r(1.4, 2.0);
+      const mains = rng() < 0.5 ? 50 : 60;
+      playTone(t, { type: 'sine', freq: mains, pts: [[0.25, 0.07], [dur * 0.65, 0.06], [dur, 0]] }, bus, v);
+      playTone(t, { type: 'sine', freq: mains * 2, pts: [[0.25, 0.04], [dur * 0.65, 0.035], [dur, 0]] }, bus, v);
+      playNoise(bufs.brown, t, {
+        filter: 'bandpass', freq: jit(195, 0.08), freqEnd: jit(230, 0.08), freqDur: dur, q: 2.2,
+        pts: [[0.25, 0.34], [dur * 0.60, 0.30], [dur, 0]], pan: -0.22,
+      }, bus, v);
+      playNoise(bufs.pink, t + 0.04, {
+        filter: 'bandpass', freq: jit(380, 0.08), freqEnd: jit(310, 0.08), freqDur: dur, q: 1.8,
+        filter2: 'lowpass', freq2: 1450,
+        pts: [[0.30, 0.24], [dur * 0.65, 0.20], [dur, 0]], pan: 0.22,
+      }, bus, v);
+    },
+
+    duct_hum(t, vol, v) {
+      // Authentic air-handling unit transformer/blower hum (subtle 50/100/150/200 Hz ratios + smooth duct air)
+      const bus = makeBus(t, vol, v, 0.54);
+      const dur = r(1.3, 1.8);
+      const base = rng() < 0.5 ? 50 : 60;
+      playTone(t, { type: 'sine', freq: base, pts: [[0.22, 0.14], [dur * 0.72, 0.13], [dur, 0]] }, bus, v);
+      playTone(t, { type: 'sine', freq: base * 2 + 0.18, pts: [[0.24, 0.08], [dur * 0.72, 0.075], [dur, 0]], pan: -0.18 }, bus, v);
+      playTone(t, { type: 'sine', freq: base * 3, pts: [[0.26, 0.035], [dur * 0.70, 0.030], [dur, 0]], pan: 0.18 }, bus, v);
+      playNoise(bufs.brown, t, { filter: 'lowpass', freq: 240, pts: [[0.24, 0.24], [dur * 0.72, 0.20], [dur, 0]] }, bus, v);
+    },
+
+    air_rush(t, vol, v) {
+      // Turbulent louver pressure surge through large galvanized HVAC duct
+      const bus = makeBus(t, vol, v, 0.66);
+      const dur = r(1.1, 1.6);
+      playNoise(bufs.brown, t, {
+        filter: 'bandpass', freq: jit(220, 0.08), freqPts: [[dur * 0.42, jit(440, 0.08)], [dur, jit(190, 0.08)]],
+        q: 1.5, pts: [[dur * 0.32, 0.36], [dur * 0.58, 0.42], [dur, 0]], pan: -0.26,
+      }, bus, v);
+      playNoise(bufs.pink, t + 0.03, {
+        filter: 'bandpass', freq: jit(580, 0.09), freqPts: [[dur * 0.45, jit(1120, 0.09)], [dur, jit(420, 0.09)]],
+        q: 1.8, filter2: 'lowpass', freq2: 2200,
+        pts: [[dur * 0.34, 0.24], [dur * 0.60, 0.28], [dur, 0]], pan: 0.28,
+      }, bus, v);
+    },
+
+    pipe_creak(t, vol, v) {
+      // Realistic thermal expansion creak & groaning stress inside steel water/steam pipes
+      const bus = makeBus(t, vol, v, 0.72);
+      const dur = r(0.52, 0.84);
+      const f0 = r(160, 290);
+      playFM(t, {
+        freq: f0, freqPts: [[dur * 0.45, f0 * r(1.06, 1.18)], [dur, f0 * r(0.88, 0.96)]],
+        ratio: r(2.34, 2.78), index: f0 * 0.72, indexEnd: 12, indexDur: dur * 0.85,
+        pts: [[dur * 0.22, 0.18], [dur * 0.56, 0.24], [dur, 0]], pan: r(-0.4, 0.4),
+      }, bus, v);
+      playNoise(bufs.crackle, t + 0.02, {
+        filter: 'bandpass', freq: jit(880, 0.12), q: 4.5,
+        pts: [[dur * 0.28, 0.16], [dur * 0.65, 0.12], [dur, 0]],
+      }, bus, v);
+      playChamberEcho(t, { gain: 0.24, taps: 3, cut: 2800, dec: 0.18 }, bus, v);
+    },
+
+    fluorescent_buzz(t, vol, v) {
+      // Subtle realistic aging fluorescent / sodium lamp ballast hum + occasional soft starter tick
+      const bus = makeBus(t, vol, v, 0.36);
+      const dur = r(0.9, 1.4);
+      const base = rng() < 0.5 ? 100 : 120;
+      playTone(t, { type: 'sawtooth', freq: base, filter: 'bandpass', filterFreq: base * 2.5, filterQ: 2.2, pts: [[0.14, 0.12], [dur * 0.72, 0.10], [dur, 0]] }, bus, v);
+      playTone(t, { type: 'sine', freq: base * 2 + 0.3, pts: [[0.14, 0.07], [dur * 0.72, 0.06], [dur, 0]] }, bus, v);
+      if (rng() < 0.6) {
+        playNoise(bufs.crackle, t + r(0.08, 0.25), { filter: 'bandpass', freq: jit(2400, 0.1), q: 3.0, atk: 0.001, dec: 0.015, gain: 0.16 }, bus, v);
+      }
+    },
+
+    water_pipe_flow(t, vol, v) {
+      // Distant pressurized plumbing water rushing inside concrete walls
+      const bus = makeBus(t, vol, v, 0.64);
+      const dur = r(1.1, 1.6);
+      playNoise(bufs.brown, t, {
+        filter: 'bandpass', freq: jit(260, 0.10), freqEnd: jit(190, 0.10), freqDur: dur, q: 1.6,
+        pts: [[0.22, 0.32], [dur * 0.62, 0.28], [dur, 0]], pan: -0.24,
+      }, bus, v);
+      playNoise(bufs.water, t + 0.04, {
+        filter: 'bandpass', freq: jit(680, 0.10), freqEnd: jit(460, 0.10), freqDur: dur, q: 1.9,
+        filter2: 'lowpass', freq2: 1400,
+        pts: [[0.26, 0.24], [dur * 0.64, 0.20], [dur, 0]], pan: 0.24,
+      }, bus, v);
+    },
+
+    drain_gurgle(t, vol, v) {
+      // Realistic pool overflow drain glugging & resonant air-pocket Minnaert bubbles
+      const bus = makeBus(t, vol, v, 0.66);
+      const dur = r(0.58, 0.85);
+      playNoise(bufs.water, t, {
+        filter: 'bandpass', freq: jit(540, 0.10), freqEnd: jit(260, 0.10), freqDur: dur, q: 2.4,
+        pts: [[0.08, 0.26], [dur * 0.55, 0.24], [dur, 0]],
+      }, bus, v);
+      playBubbles(t + 0.02, 7, 190, 680, dur * 0.88, 0.22, bus, v, 0.42);
+      playChamberEcho(t, { gain: 0.20, taps: 2, cut: 2400, dec: 0.14 }, bus, v);
+    },
+
+    metal_ping(t, vol, v) {
+      // Crisp realistic thermal metal duct expansion ping echoing down a tiled hall
+      const bus = makeBus(t, vol, v, 0.78);
+      const f0 = r(520, 1180);
+      const p0 = r(-0.55, 0.55);
+      playFM(t, {
+        freq: f0, ratio: r(2.42, 2.86), index: f0 * 0.85, indexEnd: 2, indexDur: 0.032,
+        atk: 0.001, dec: r(0.24, 0.46), gain: 0.24, pan: p0,
+      }, bus, v);
+      playModal(t, [
+        { f: f0 * 0.5, dec: 0.30, g: 0.14, pan: p0 },
+        { f: f0 * 1.62, dec: 0.16, g: 0.10, pan: -p0 * 0.4 },
+      ], bus, v);
+      playChamberEcho(t, { gain: 0.30, taps: 3, cut: 3600, dec: 0.18 }, bus, v);
+    },
+
+    distant_door_thud(t, vol, v) {
+      // Heavy distant steel/concrete door shutting somewhere far down the facility corridors
+      const bus = makeBus(t, vol, v, 0.88);
+      const p0 = r(-0.62, 0.62);
+      playTone(t, { type: 'sine', freq: jit(62, 0.08), freqEnd: 23, freqDur: 0.26, atk: 0.006, dec: 0.36, gain: 0.64, pan: p0 }, bus, v);
+      playNoise(bufs.brown, t, { filter: 'lowpass', freq: jit(340, 0.10), freqEnd: 95, freqDur: 0.42, atk: 0.008, dec: 0.48, gain: 0.58, pan: p0 }, bus, v);
+      playChamberEcho(t + 0.02, { gain: 0.48, taps: 4, cut: 1450, dec: 0.32, hallTail: true, tailDur: 0.92, tailCut: 620 }, bus, v);
+    },
+
+    vent_rattle(t, vol, v) {
+      // Brief sheet-metal louver rattle when air pressure shifts in an overhead vent
+      const bus = makeBus(t, vol, v, 0.62);
+      const p0 = r(-0.48, 0.48);
+      const pts = [];
+      let dt = 0, gap = r(0.032, 0.052), amp = 0.26;
+      for (let i = 0; i < 5; i++) {
+        pts.push([dt + 0.002, amp], [dt + 0.010, amp * 0.25], [dt + gap * 0.85, 0]);
+        dt += gap;
+        gap *= r(0.88, 1.12);
+        amp *= r(0.68, 0.90);
+      }
+      playNoise(bufs.crackle, t, { filter: 'bandpass', freq: jit(1350, 0.12), q: 3.4, pts, pan: p0 }, bus, v);
+      playFM(t, { freq: jit(290, 0.10), ratio: 2.64, index: 320, indexDur: 0.04, pts: pts.map(([s, g]) => [s, g * 0.55]), pan: p0 }, bus, v);
+    },
   };
 
   function play(name, volume = 1, from = null) {
@@ -1981,6 +2824,8 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
   return {
     play,
     setListener,
+    setRoomSize,
+    setAcousticProfile,
     computeSpatial,
     setUnderwater,
     setMaxVoices(n) {

@@ -71,13 +71,63 @@ const makeDrift = (sec, sr) => {
   };
 };
 
-// Ventilation air
+// 1:1 Photorealistic HVAC Ventilation Duct & Air Handling Unit (smooth louver airflow + resonant galvanized duct modes + subtle thermal fan flutter)
 const genAir = (L, R, sr, n) => {
-  [L, R].forEach(o => {
-    const p = makePink(), a = makeLow(260, sr), b = makeLow(260, sr), c = makeLow(1100, sr), h = makeLow(38, sr), d = makeDrift(5, sr);
+  const f1 = [185, 198], f2 = [365, 342];
+  [L, R].forEach((o, ch) => {
+    const p = makePink(), a = makeLow(320, sr), b = makeLow(320, sr), c = makeLow(1250, sr), h = makeLow(36, sr);
+    const d1 = makeDrift(4.8, sr), d2 = makeDrift(0.85, sr);
+    const w1 = (TAU * f1[ch]) / sr, w2 = (TAU * f2[ch]) / sr;
+    const c1 = 2 * 0.975 * Math.cos(w1), r1sq = 0.975 * 0.975;
+    const c2 = 2 * 0.968 * Math.cos(w2), r2sq = 0.968 * 0.968;
+    let y1a = 0, y1b = 0, y2a = 0, y2b = 0;
     for (let i = 0; i < n; i++) {
-      const w = p(), v = b(a(w));
-      o[i] = (v - h(v)) * (0.86 + 0.14 * d()) + c(w) * 0.055;
+      const w = p();
+      const v = b(a(w));
+      const base = v - h(v);
+      const res1 = base * 0.025 + c1 * y1a - r1sq * y1b; y1b = y1a; y1a = res1;
+      const res2 = base * 0.020 + c2 * y2a - r2sq * y2b; y2b = y2a; y2a = res2;
+      const louver = (c(w) - v) * (0.045 + 0.035 * d2());
+      o[i] = (base * 0.78 + res1 * 0.48 + res2 * 0.34) * (0.86 + 0.14 * d1()) + louver;
+    }
+  });
+};
+
+// Dedicated Real HVAC Air-Handling Unit / Ventilation Duct Bed (`vent`):
+// Authentic subtle 50/100/150 Hz transformer & blower motor hum + resonant metallic duct airflow + slow thermal fan-blade flutter
+const genVent = (L, R, sr, n) => {
+  const pL = makePink(), pR = makePink();
+  const lpL = makeLow(420, sr), lpR = makeLow(440, sr);
+  const hpL = makeLow(34, sr), hpR = makeLow(34, sr);
+  const dSlow = makeDrift(3.6, sr), dBlade = makeDrift(0.45, sr);
+  const w1 = (TAU * 172) / sr, w2 = (TAU * 336) / sr;
+  const c1 = 2 * 0.982 * Math.cos(w1), r1sq = 0.982 * 0.982;
+  const c2 = 2 * 0.976 * Math.cos(w2), r2sq = 0.976 * 0.976;
+  let la = 0, lb = 0, ra = 0, rb = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const flutter = 0.88 + 0.12 * Math.sin(TAU * 1.85 * t + dBlade() * 1.4);
+    const drift = 0.85 + 0.15 * dSlow();
+    // Subtle authentic blower/transformer harmonic triad (50 + 100 + 150 Hz — gentle realistic ratios, never a pure beep!)
+    const hum = Math.sin(TAU * 50 * t) * 0.085
+      + Math.sin(TAU * 100.12 * t + 0.4) * 0.045
+      + Math.sin(TAU * 150.06 * t + 1.1) * 0.018;
+    const wL = lpL(pL()), wR = lpR(pR());
+    const bL = wL - hpL(wL), bR = wR - hpR(wR);
+    const dL = bL * 0.02 + c1 * la - r1sq * lb; lb = la; la = dL;
+    const dR = bR * 0.02 + c2 * ra - r2sq * rb; rb = ra; ra = dR;
+    L[i] = (bL * 0.62 + dL * 0.42) * drift * flutter + hum * (0.94 + 0.06 * flutter);
+    R[i] = (bR * 0.62 + dR * 0.42) * drift * flutter + hum * (1.0 - 0.06 * flutter);
+  }
+};
+
+// Distant pressurized plumbing water rushing inside concrete walls & pool circulation pipes
+const genPlumbing = (L, R, sr, n) => {
+  [L, R].forEach((o, ch) => {
+    const p = makePink(), hi = makeLow(ch ? 820 : 760, sr), lo = makeLow(140, sr), d1 = makeDrift(2.1, sr), d2 = makeDrift(0.42, sr);
+    for (let i = 0; i < n; i++) {
+      const w = p(), v = hi(w);
+      o[i] = (v - lo(v)) * (0.58 + 0.28 * d1() + 0.14 * d2()) + lo(v) * 0.22;
     }
   });
 };
@@ -123,17 +173,24 @@ const genLap = (L, R, sr, n) => {
   });
 };
 
-// Water rushing through a hydro-tube / slide: rich turbulent flow + micro-bubble shimmer
+// Water rushing through a hydro-tube / slide: silky stereo-widened turbulent flow + fiberglass/ceramic tunnel formants + micro-bubble shimmer (zero harsh static!)
 const genRush = (L, R, sr, n) => {
-  [L, R].forEach(o => {
-    const p = makePink(), a = makeLow(2600, sr), mid = makeLow(680, sr), h = makeLow(82, sr);
-    const d1 = makeDrift(0.32, sr), d2 = makeDrift(0.085, sr);
+  const f1 = [190, 208], f2 = [395, 425];
+  [L, R].forEach((o, ch) => {
+    const p = makePink(), a = makeLow(2150, sr), mid = makeLow(580, sr), h = makeLow(76, sr);
+    const d1 = makeDrift(0.30, sr), d2 = makeDrift(0.08, sr);
+    const w1 = (TAU * f1[ch]) / sr, w2 = (TAU * f2[ch]) / sr;
+    const c1 = 2 * 0.962 * Math.cos(w1), r1sq = 0.962 * 0.962;
+    const c2 = 2 * 0.954 * Math.cos(w2), r2sq = 0.954 * 0.954;
+    let y1a = 0, y1b = 0, y2a = 0, y2b = 0;
     for (let i = 0; i < n; i++) {
       const w = p();
       const v = a(w);
-      const body = (v - h(v)) * (0.64 + 0.24 * d1() + 0.12 * d2());
-      const foam = (v - mid(w)) * (0.14 + 0.16 * d2());
-      o[i] = body + foam;
+      const body = (v - h(v)) * (0.58 + 0.26 * d1() + 0.12 * d2());
+      const res1 = body * 0.032 + c1 * y1a - r1sq * y1b; y1b = y1a; y1a = res1;
+      const res2 = body * 0.024 + c2 * y2a - r2sq * y2b; y2b = y2a; y2a = res2;
+      const foam = (v - mid(w)) * (0.11 + 0.13 * d2());
+      o[i] = body * 0.78 + res1 * 0.45 + res2 * 0.30 + foam;
     }
   });
 };
@@ -343,14 +400,16 @@ function genIR(s, sr) {
 
 export const AMBIENCE_RECIPES = {
   ir: (s, sr = 44100) => [genIR(s, sr), sr],
-  air: () => [buildLoop(19, genAir, 24000), 24000],
-  lap: () => [buildLoop(23, genLap, 24000), 24000],
-  rush: () => [buildLoop(11, genRush, 24000), 24000],
-  melt: () => [buildLoop(13, genMelt, 24000), 24000],
-  steam: () => [buildLoop(11, genSteam, 24000), 24000],
-  wind: () => [buildLoop(17, genWind, 24000), 24000],
-  works: () => [buildLoop(12, genWorks, 24000), 24000],
-  dream: () => [buildLoop(16, genDream, 24000), 24000],
+  air: () => [buildLoop(14, genAir, 24000), 24000],
+  vent: () => [buildLoop(13, genVent, 24000), 24000],
+  plumbing: () => [buildLoop(11, genPlumbing, 24000), 24000],
+  lap: () => [buildLoop(16, genLap, 24000), 24000],
+  rush: () => [buildLoop(10, genRush, 24000), 24000],
+  melt: () => [buildLoop(11, genMelt, 24000), 24000],
+  steam: () => [buildLoop(10, genSteam, 24000), 24000],
+  wind: () => [buildLoop(14, genWind, 24000), 24000],
+  works: () => [buildLoop(11, genWorks, 24000), 24000],
+  dream: () => [buildLoop(14, genDream, 24000), 24000],
   beast: (k = 0) => [genBeast(12000, k), 12000],
   strain: (k = 0) => [genStrain(12000, k), 12000],
   blow: (k = 0) => [genBlow(12000, k), 12000],
@@ -535,8 +594,8 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     if (want) set(want);
   }).catch(() => {});
 
-  // --- Simple looped beds: pool water lapping, lava melt, boiling steam hiss, distant works, and liminal Dream bed
-  for (const k of ['lap', 'melt', 'steam', 'works', 'dream']) {
+  // --- Simple looped beds: HVAC vent duct, wall plumbing flow, pool water lapping, lava melt, boiling steam hiss, distant works, and liminal Dream bed
+  for (const k of ['vent', 'plumbing', 'lap', 'melt', 'steam', 'works', 'dream']) {
     make(k).then(b => {
       if (disposed) return;
       const s = ctx.createBufferSource(), g = ctx.createGain();
@@ -768,8 +827,52 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     };
   };
 
+  // --- Subtle realistic building/facility micro-events (pool drain gurgle & thermal metal duct ping) ---
+  const facilityPulse = (wet, big, s) => {
+    if (disposed) return;
+    const t = Math.max(0, ctx.currentTime || 0) + 0.02;
+    const sp = eventSpatial(wet > 0.35 ? s?.waterPos : null, s);
+    if (wet > 0.35 && Math.random() < 0.55) {
+      // Soft pool overflow drain Minnaert glug (2 rising bubbles)
+      for (let i = 0; i < 2; i++) {
+        const dt = t + i * (0.055 + Math.random() * 0.05);
+        const o = ctx.createOscillator(), g = ctx.createGain(), lp = ctx.createBiquadFilter();
+        const f = 220 + Math.random() * 260;
+        lp.type = 'lowpass'; lp.frequency.setValueAtTime(Math.min(sp.lpCut, 1800), dt);
+        o.type = 'sine'; o.frequency.setValueAtTime(f, dt); o.frequency.exponentialRampToValueAtTime(f * 1.65, dt + 0.055);
+        g.gain.setValueAtTime(0, dt); g.gain.linearRampToValueAtTime(0.016 * wet, dt + 0.005);
+        g.gain.exponentialRampToValueAtTime(0.0001, dt + 0.075); g.gain.linearRampToValueAtTime(0, dt + 0.085);
+        const nodes = [o, lp, g];
+        let tail = g;
+        if (ctx.createStereoPanner) {
+          const p = ctx.createStereoPanner(); p.pan.value = sp.pan; g.connect(p); tail = p; nodes.push(p);
+        }
+        o.connect(lp); lp.connect(g); tail.connect(room);
+        o.start(dt); o.stop(dt + 0.11);
+        o.onended = () => { for (const n of nodes) { try { n.disconnect(); } catch {} } };
+      }
+    } else {
+      // Realistic thermal metal duct expansion ping echoing softly in the hall
+      const o = ctx.createOscillator(), g = ctx.createGain(), lp = ctx.createBiquadFilter();
+      const f = 540 + Math.random() * 620;
+      lp.type = 'lowpass'; lp.frequency.setValueAtTime(Math.min(sp.lpCut, 2800), t);
+      o.type = 'triangle'; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 0.985, t + 0.22);
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.012 * (0.5 + 0.5 * big), t + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24); g.gain.linearRampToValueAtTime(0, t + 0.26);
+      const nodes = [o, lp, g];
+      let tail = g;
+      if (ctx.createStereoPanner) {
+        const p = ctx.createStereoPanner(); p.pan.value = sp.pan; g.connect(p); tail = p; nodes.push(p);
+      }
+      o.connect(lp); lp.connect(g); tail.connect(room);
+      o.start(t); o.stop(t + 0.29);
+      o.onended = () => { for (const n of nodes) { try { n.disconnect(); } catch {} } };
+    }
+  };
+
   let nextDrip = (ctx.currentTime || 0) + 4;
   let nextLavaPop = (ctx.currentTime || 0) + 2.5;
+  let nextFacility = (ctx.currentTime || 0) + 9;
   let wasSliding = false, ridePitch = 1, rideTone = 1;
   let prevSlideSpeed = 0, prevSlideAt = 0;
 
@@ -868,23 +971,31 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
       }
     }
 
-    // 2) Lit rooms: air + ballast hum + serene liminal Dream harmonic bed
-    const airLevel = (0.26 + 0.10 * big) * (0.16 + 0.84 * lit) * quiet * (1 - 0.85 * w);
+    // 2) Lit rooms: realistic HVAC ventilation ducts, subtle ballast hum, wall plumbing & serene Dream bed
+    const airLevel = (0.24 + 0.10 * big) * (0.18 + 0.82 * lit) * quiet * (1 - 0.85 * w);
     to('air', airLevel, darkness > 0.5 ? 1.6 : 2.0);
     if (airLP) {
-      const targetCut = 280 + 1180 * lit * (1 - nightmare * 0.35);
+      const targetCut = 300 + 1220 * lit * (1 - nightmare * 0.35);
       airCut = glide(airLP.frequency, airCut, targetCut, 1.4, 8);
     }
 
-    const humLevel = 0.014 * Math.pow(lit, 0.85) * quiet * (1 - 0.85 * w) * (1 - 0.35 * ice);
+    // Authentic indoor HVAC ventilation air-handler hum & duct airflow (strongest in lit/works concrete & pool halls)
+    const ventLevel = (0.15 + 0.12 * works + 0.08 * lit) * (0.35 + 0.65 * big) * quiet * (1 - 0.88 * w) * (1 - submerged * 0.72);
+    to('vent', clamp(ventLevel, 0, 0.34), 1.8);
+
+    // Subtle pressurized water circulation rushing inside concrete walls near pools/works
+    const plumbLevel = (0.11 * wet + 0.09 * works) * (1 - 0.85 * w) * (1 - submerged * 0.65) * quiet;
+    to('plumbing', clamp(plumbLevel, 0, 0.22), 1.8);
+
+    const humLevel = 0.012 * Math.pow(lit, 0.85) * quiet * (1 - 0.85 * w) * (1 - 0.35 * ice);
     to('hum', humLevel, lit < 0.05 ? 0.45 : 1.0);
 
     // Dream liminal harmonic bed: subtle warm reverberant glow in bright poolrooms/caverns; vanishes in Nightmare/boss
-    const dreamLevel = 0.078 * lit * (0.45 + 0.55 * Math.max(wet, big)) * (1 - darkness) * (1 - nightmare * 0.92) * (1 - boss) * quiet;
+    const dreamLevel = 0.075 * lit * (0.45 + 0.55 * Math.max(wet, big)) * (1 - darkness) * (1 - nightmare * 0.92) * (1 - boss) * quiet;
     to('dream', dreamLevel, 2.4);
 
-    // Dark / Nightmare sub-floor pressure
-    const pressLevel = (0.055 * darkness + 0.042 * nightmare) * (0.72 + 0.28 * big) * quiet;
+    // Dark / Nightmare sub-floor pressure (strictly Nightmare / pitch-dark spaces — zero dread in sunlit Dream mode!)
+    const pressLevel = (0.052 * darkness + 0.045 * nightmare) * (0.72 + 0.28 * big) * quiet;
     to('pressure', clamp(pressLevel, 0, 0.14), 2.0);
 
     // 3) Pool water, outfall, lava, boiling steam hiss, outdoor wind, works machinery
@@ -896,9 +1007,9 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
     to('wind', 0.62 * w * (sliding ? 0.55 : 1), 1.4);
     to('works', 0.44 * works * (1 - 0.55 * darkness) * quiet, 2.2);
 
-    // 4) Occasional distant sounds in deep dark / Nightmare spaces
-    const deep = Math.max(dark, nightmare * 0.8) * (0.35 + 0.65 * big);
-    if (deep > 0.35 && !sliding && !boss && now > hour) {
+    // 4) Occasional distant eerie sounds ONLY in deep dark / Nightmare spaces (never in warm Dream mode!)
+    const deep = nightmare > 0.2 ? Math.max(dark, nightmare * 0.85) * (0.35 + 0.65 * big) : dark * 0.65 * (0.35 + 0.65 * big);
+    if (deep > 0.42 && !sliding && !boss && now > hour) {
       hour = now + (22 + Math.random() * 44) / (0.5 + deep * 0.75 + nightmare * 0.35);
       distant(s);
     }
@@ -909,7 +1020,13 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
       drip(wet, s);
     }
 
-    // 6) Boiling lava magma bubbles & thermal hiss pops
+    // 6) Realistic subterranean facility life: pool overflow drain gurgles & thermal metal duct pings
+    if (w < 0.35 && !sliding && submerged < 0.5 && now > nextFacility) {
+      nextFacility = now + 10 + Math.random() * 20;
+      facilityPulse(wet, big, s);
+    }
+
+    // 7) Boiling lava magma bubbles & thermal hiss pops
     if (lava > 0.18 && !sliding && submerged < 0.5 && now > nextLavaPop) {
       nextLavaPop = now + (1.4 + Math.random() * 3.8) / (0.45 + 0.55 * lava);
       lavaPop(lava, s);

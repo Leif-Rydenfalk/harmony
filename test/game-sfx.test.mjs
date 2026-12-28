@@ -218,9 +218,14 @@ test('all 90+ Harmony game SFX cues synthesize cleanly with Safari-safe AudioPar
 
   const sfx = createGameSfx(ctx, roomIn, ceiling.input, { maxVoices: 24, seed: 42 });
   const names = sfx.listSounds();
-  assert.ok(names.length >= 90, `expected >= 90 cues, got ${names.length}`);
-  for (const required of ['lava_hiss', 'steam_burst', 'ricochet', 'bullet_water', 'dash', 'portal_hum', 'ability_unlock']) {
-    assert.ok(names.includes(required), `missing new 0.4.0 cue: ${required}`);
+  assert.ok(names.length >= 105, `expected >= 105 cues, got ${names.length}`);
+  for (const required of [
+    'lava_hiss', 'steam_burst', 'ricochet', 'bullet_water', 'dash', 'portal_hum', 'ability_unlock',
+    'swim_stroke', 'tread_water', 'swim_breath', 'ladder_climb', 'door_open', 'door_close',
+    'reload_mag_out', 'reload_mag_in', 'reload_rack',
+    'vent', 'duct_hum', 'air_rush', 'pipe_creak', 'fluorescent_buzz', 'water_pipe_flow', 'drain_gurgle', 'metal_ping', 'distant_door_thud', 'vent_rattle',
+  ]) {
+    assert.ok(names.includes(required), `missing 0.5.0 cue: ${required}`);
   }
 
   // Exercise every cue both center-panned and spatially panned + distance low-passed
@@ -325,10 +330,12 @@ test('graceful fallback when AudioContext is suspended/locked/null and NaN/extre
   sfx.dispose();
 });
 
-test('all 12 Harmony ambience procedural DSP recipes render clean, bounded stereo loops/IRs', () => {
+test('all 14 Harmony ambience procedural DSP recipes render clean, bounded stereo loops/IRs', () => {
   const recipes = [
     ['ir', [1.2, 22050]],
     ['air', []],
+    ['vent', []],
+    ['plumbing', []],
     ['lap', []],
     ['rush', []],
     ['melt', []],
