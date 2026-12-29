@@ -204,22 +204,35 @@ test('legacy gallery ambience contains airflow without an oscillator chord', t =
   assert.ok(channels.every(ch => ch.every(v => v === 0)));
 });
 
-test('rotating or moving the listener invalidates the probe IR and the near ear receives the first wavefront', () => {
-  const cache = createPbrIrCache(null, { compact: true });
+test('rotating or stepping inside the same chamber hits the IR LRU cache while direct synthesis preserves near-ear wavefronts', () => {
   const walls = [[3, 0.04, 0, 0, 1, 2], [5, 0.04, 0, 0, -1, 2]];
-  const first = cache.get({ walls, right: [0, 1] });
-  const turned = cache.get({ walls, right: new Float32Array([0, 0, -1]) });
-  assert.notEqual(first.key, turned.key);
-  assert.ok(first.taps[0].pan > 0.9);
-  for (const [i, t] of first.taps.entries()) {
-    close(t.pan, -turned.taps[i].pan);
+  // Direct IR synthesis still honours listener orientation and per-ray wavefront offsets
+  const firstDirect = synthesizePbrImpulseResponse({ walls, right: [0, 1] }, { compact: true });
+  const turnedDirect = synthesizePbrImpulseResponse({ walls, right: new Float32Array([0, 0, -1]) }, { compact: true });
+  assert.ok(firstDirect.taps[0].pan > 0.9);
+  for (const [i, t] of firstDirect.taps.entries()) {
+    close(t.pan, -turnedDirect.taps[i].pan);
     assert.ok(t.pan * t.itdSec < 0);
   }
+
+  // LRU cache keys macroscopic room acoustics only: rotating head or stepping inside the
+  // same chamber must HIT the cache (zero synchronous IR re-synthesis hitches).
+  const cache = createPbrIrCache(null, { compact: true });
+  const first = cache.get({ walls, right: [0, 1] });
+  const turned = cache.get({ walls, right: new Float32Array([0, 0, -1]) });
+  assert.equal(first.key, turned.key);
+  assert.equal(first, turned);
+
   walls[0][0]++;
   walls[1][0]--;
+  const movedDirect = synthesizePbrImpulseResponse({ walls, right: [0, -1] }, { compact: true });
+  assert.notEqual(movedDirect.taps[0].delaySec, turnedDirect.taps[0].delaySec);
+
   const moved = cache.get({ walls, right: [0, -1] });
-  assert.notEqual(moved.key, turned.key);
-  assert.notEqual(moved.taps[0].delaySec, turned.taps[0].delaySec);
+  assert.equal(moved.key, turned.key);
+  assert.equal(moved, first);
+  assert.equal(cache.stats().hits, 2);
+  assert.equal(cache.stats().misses, 1);
 });
 
 test('one absorptive side leaves the orthogonal surfaces unchanged', () => {

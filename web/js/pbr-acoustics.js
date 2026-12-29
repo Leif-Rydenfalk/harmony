@@ -1172,26 +1172,24 @@ export function synthesizePbrImpulseResponse(spec = {}, opts = {}) {
 function irSignature(spec, compact, sr, opts) {
   const ac = solveRoomAcoustics(spec);
   const q = (v, step) => Math.round(v / step) * step;
-  const walls = (spec?.probe ?? spec)?.walls;
-  const rays = Array.isArray(walls) ? walls.slice(0, 16).map(w => [
-    q(w[0], 0.25), q(w[1], 0.05), q(w[2], 0.1), q(w[4], 0.1), w[5],
-  ].join(',')) : [];
-  // Equal mean absorption need not mean equal echoes (e.g. moving an
-  // absorber from the end of a corridor to its side).
+  // Macroscopic room acoustics only: head yaw (rightXZ) and per-ray distances are
+  // intentionally omitted so turning your head or taking a step hits the LRU cache
+  // (directional early-reflection taps handle live head rotation at zero IR cost).
+  // Opposing-face chamber pairs use total wall-to-wall span, preserving asymmetric
+  // absorber placement while remaining invariant to position inside the chamber.
   const surfaces = chamberPairs(spec ?? {}, ac).map(({ axis, span, a, b }) => [
-    axis, q(span, 0.25), ...[a, b].flatMap(m => [
-      q(m.alphaLow, 0.04), q(m.alphaMid, 0.04), q(m.alphaHigh, 0.04), q(m.scatter, 0.05),
+    axis, q(span, axis === 1 ? 2 : 4), ...[a, b].flatMap(m => [
+      q(m.alphaLow, 0.08), q(m.alphaMid, 0.08), q(m.alphaHigh, 0.08), q(m.scatter, 0.15),
     ]),
   ].join(','));
   return [
     compact ? 'C' : 'F',
     sr, opts.maxDurationSec, opts.seed, Boolean(opts.forceJs),
-    ...rightXZ(spec).map(v => q(v, 0.1)), ...rays,
-    ac.speedOfSound, q(ac.enclosure, 0.1), q(ac.submerged, 0.2), q(ac.rt60Mid, 0.2),
+    q(ac.speedOfSound, 5), q(ac.enclosure, 0.2), q(ac.submerged, 0.5), q(ac.rt60Mid, 0.3),
     ...surfaces,
-    q(ac.dims[0], 2), q(ac.dims[1], 1), q(ac.dims[2], 2),
-    q(ac.alphaLow, 0.04), q(ac.alphaMid, 0.04), q(ac.alphaHigh, 0.05),
-    q(ac.scatter, 0.1), q(ac.metalRing, 0.1), q(ac.open, 0.15), q(ac.waterCoverage, 0.2),
+    q(ac.dims[0], 4), q(ac.dims[1], 2), q(ac.dims[2], 4),
+    q(ac.alphaLow, 0.08), q(ac.alphaMid, 0.08), q(ac.alphaHigh, 0.08),
+    q(ac.scatter, 0.15), q(ac.metalRing, 0.15), q(ac.open, 0.25), q(ac.waterCoverage, 0.25),
   ].join('|');
 }
 
