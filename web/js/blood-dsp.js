@@ -1,6 +1,7 @@
-// Harmony 0.7.0 Pure Blood 0.0.26 WASM Acoustic, Reverb, 3D Spatial & PA Orchestra Loader
+// Harmony 0.8.0 Pure Blood 0.0.26 WASM Acoustic, Reverb, 3D Spatial & PA Orchestra Loader
 // Zero-dependency Browser + Node ESM bridge with instant sync boot in Node and non-blocking streaming boot in browsers.
 
+// 0.8 adds two scalar exports. The 0.7 buffer layouts and signatures are unchanged.
 export const EXPECTED_ABI_VERSION = 0x00070000;
 export const DEFAULT_WASM_URL = new URL('./harmony-blood-dsp.wasm', import.meta.url);
 
@@ -57,6 +58,21 @@ async function instantiateAsync(src = DEFAULT_WASM_URL) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`);
   return (await WebAssembly.instantiate(await res.arrayBuffer(), {})).instance;
+}
+
+// A service worker may still be serving the 0.7 binary after a JS update.
+// Use the same kernels for an older module and for a browser without WASM.
+export function chamberEchoGainJs(span, alphaA, alphaB, scatterA, scatterB, lap) {
+  const keep = loss => Math.max(0, Math.min(1, 1 - loss));
+  const n = Math.max(1, Math.min(8, lap | 0));
+  const path = 2 * Math.max(1.2, Math.min(160, span)) * n;
+  const energy = keep(alphaA) * keep(scatterA) * keep(alphaB) * keep(scatterB);
+  return energy ** (n / 2) / (1 + 0.18 * path);
+}
+
+export function underwaterCutoffHzJs(amount, airHz) {
+  const air = Math.max(360, Math.min(20000, airHz));
+  return air * (360 / air) ** Math.max(0, Math.min(1, amount));
 }
 
 export function wrapBloodDsp(instance) {
@@ -123,6 +139,8 @@ export function wrapBloodDsp(instance) {
     ],
     minnaertFrequency: (radiusMm, depthM = 0) => e.hb_minnaert_freq(radiusMm, depthM),
     minnaertRadiusMm: (freqHz, depthM = 0) => e.hb_minnaert_radius_mm(freqHz, depthM),
+    chamberEchoGain: e.hb_chamber_echo_gain ?? chamberEchoGainJs,
+    underwaterCutoffHz: e.hb_underwater_cutoff_hz ?? underwaterCutoffHzJs,
     paHornEqGain: (freqHz, hornResHz = 1350, distanceM = 6, wallLossHiDb = 0) =>
       e.hb_pa_horn_eq_gain(freqHz, hornResHz, distanceM, wallLossHiDb),
 

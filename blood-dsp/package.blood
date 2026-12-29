@@ -1,6 +1,6 @@
 Package {
     name: "harmony_blood_dsp"
-    version: "0.7.0"
+    version: "0.8.0"
     caps: []
     ffi: Ffi {
         symbols: ["hb_*"]

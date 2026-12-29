@@ -6,7 +6,10 @@
 //   - Deterministic parameter clamping (zero NaN/Inf, Safari-safe exponential ramps), clean suspend/resume/dispose
 
 import { analyzeRaytracedProbe } from './emberwild-acoustics.js';
-import { solveRoomAcoustics, computeOcclusion } from './pbr-acoustics.js';
+import {
+  solveRoomAcoustics, computeChamberEchoTaps, createPbrConvolverRig, computeOcclusion, resolvePbrMaterial,
+  minnaertFrequency, minnaertRadiusMm, underwaterCutoffHz,
+} from './pbr-acoustics.js';
 import { getBloodDspSync } from './blood-dsp.js';
 
 const TAU = Math.PI * 2;
@@ -125,6 +128,9 @@ const PRIORITY = {
   gun0: 3, gun1: 3, gun2: 3, gun3: 3, melee: 3, axe_swing: 3, melee_hit: 3,
   hit: 3, crit: 3, hurt: 3, mdie: 3, splash: 3, slide_enter: 3, slide_exit: 3,
   submerge: 3, emerge: 3, swim_stroke: 2, tread_water: 1, swim_breath: 3,
+  underwater_bubbles: 2, breath_gasp: 3,
+  metal_gate: 3, shell_casing: 1, crate_shatter: 2, target_shatter: 2, secret_cache: 3,
+  waypoint_ping: 3, ping_look: 3, ping_loot: 3, ping_danger: 3, ping_rally: 3,
   grenade_pin: 3, grenade_bounce: 3, reload: 3, reload_mag_out: 3, reload_mag_in: 3, reload_rack: 3,
   relic: 3, upgrade: 3, ability_unlock: 3, lvl: 3, growl: 3,
   jump: 2, double_jump: 2, land: 2, crouch_slide: 2, mantle: 2, climb: 2, ladder_climb: 2, air_kick: 2, dash: 2,
@@ -147,13 +153,24 @@ const MIN_GAP = {
   wade: 0.12, swim_stroke: 0.16, tread_water: 0.18, ladder_climb: 0.09, climb: 0.09,
   gun2: 0.045, hit: 0.04, crit: 0.05, gold: 0.045, drip: 0.08,
   ricochet: 0.055, bullet_water: 0.06, lava_hiss: 0.18, steam_burst: 0.16, dash: 0.12,
+  metal_gate: 0.18, shell_casing: 0.035, crate_shatter: 0.04, target_shatter: 0.04, secret_cache: 0.18,
+  underwater_bubbles: 0.18, breath_gasp: 0.24,
+  ping_look: 0.09, ping_loot: 0.09, ping_danger: 0.09, ping_rally: 0.09,
 };
 
 export const SFX_CATALOG = Object.freeze(Object.keys(PRIORITY));
 
+// Centre frequency, sweep end, pulse count and spacing in seconds.
+const WAYPOINTS = {
+  look:   [940, 850, 1, 0],
+  loot:   [1320, 1570, 2, 0.145],
+  danger: [720, 410, 3, 0.094],
+  rally:  [485, 650, 2, 0.215],
+};
+
 function vec3Of(v) {
   if (!v) return null;
-  if (Array.isArray(v) && v.length >= 3) {
+  if ((Array.isArray(v) || ArrayBuffer.isView(v)) && v.length >= 3) {
     const x = Number(v[0]), y = Number(v[1]), z = Number(v[2]);
     if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) return [x, y, z];
     return null;
@@ -188,7 +205,7 @@ export function computeSpatialFromListener(sourcePos, listenerPos, listenerRight
 
   let rx = 0, ry = 0, rz = 0;
   if (listenerRight) {
-    if (Array.isArray(listenerRight)) {
+    if (Array.isArray(listenerRight) || ArrayBuffer.isView(listenerRight)) {
       if (listenerRight.length === 2) {
         rx = Number(listenerRight[0]) || 0;
         rz = Number(listenerRight[1]) || 0;
@@ -371,10 +388,12 @@ export function createMasterCeiling(ctx, { gain = 0.88, threshold = -2.2, knee =
  * Create the Harmony Game SFX & Foley synthesizer engine.
  *
  * @param {BaseAudioContext} ctx Web Audio context
- * @param {AudioNode} [roomDest] Primary destination (e.g., room-sound `Room.input`)
+ * @param {AudioNode} [roomDest] Shared PBR rig.input. Omit to use an internal room.
  * @param {AudioNode|null} [directDest] Optional close dry destination (e.g., master bus before room reverb)
  * @param {object} [options]
- * @param {number} [options.maxVoices=24] Strict concurrent voice cap (use 14 on mobile/2019 iPad)
+ * @param {number} [options.maxVoices=24] Strict concurrent voice cap
+ * @param {boolean} [options.compact=false] Limit to 14 voices and fewer layers on mobile/2019 iPad
+ * @param {boolean} [options.waterCues=true] Trigger bubbles and recovery automatically on immersion changes
  * @param {number|null} [options.seed=null] Optional deterministic PRNG seed for testing
  * @param {number} [options.gain=0.48] Overall SFX bus level
  */
@@ -400,9 +419,14 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
 
   const sr = clamp(Number(ctx.sampleRate) || 44100, 8000, 192000);
   const nyq = Math.min(20000, sr * 0.44);
-  const dest = roomDest || ctx.destination;
   const rng = createRng(options.seed ?? null);
-  let maxVoices = clamp(Math.floor(options.maxVoices ?? 24), 4, 64);
+  const compact = Boolean(options.compact);
+  const ownRoom = !roomDest || roomDest === ctx.destination
+    ? createPbrConvolverRig(ctx, ctx.destination, { compact, maxEntries: compact ? 2 : 4 })
+    : null;
+  const dest = ownRoom?.input ?? roomDest;
+  const voiceLimit = n => clamp(Math.floor(Number(n) || 24), 4, compact ? 14 : 64);
+  let maxVoices = voiceLimit(options.maxVoices);
   let disposed = false;
 
   const r = (a, b) => a + rng() * (b - a);
@@ -456,6 +480,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
   let roomSoft = 0.06;
   const pbrProfile = {
     roomSize: 16,
+    floorMaterial: 'concrete',
     absorb: 0.06,
     enclosure: 0.82,
     open: 0,
@@ -474,6 +499,18 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     else duckTarget = null;
   }
 
+  // When there are no measured rays, use the same opposing-wall paths as the
+  // convolver. Cache the taps per profile, outside the per-voice hot path.
+  function setChamberTaps(spec) {
+    const solved = pbrProfile.solved;
+    pbrProfile.taps = computeChamberEchoTaps(spec, solved, compact ? 2 : 5).map(tap => ({
+      ...tap,
+      dt: tap.delaySec,
+      hfCut: solved.hfCutHz * tap.reflHigh,
+      metal: tap.metalRing,
+    }));
+  }
+
   function setRoomSize(size = 16, soft = 0.06) {
     if (Number.isFinite(Number(size))) roomSize = clamp(Number(size), 3, 90);
     if (Number.isFinite(Number(soft))) roomSoft = clamp(Number(soft), 0, 1);
@@ -482,26 +519,39 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       pbrProfile.absorb = roomSoft;
       pbrProfile.hfCutHz = clamp(1200 + 8600 * Math.pow(1 - roomSoft, 1.4), 1000, 10800);
       pbrProfile.brightness = 1 - roomSoft;
-      pbrProfile.solved = solveRoomAcoustics({ roomSize, absorb: roomSoft });
+      const spec = { free: roomSize, absorb: roomSoft };
+      pbrProfile.solved = solveRoomAcoustics(spec);
+      setChamberTaps(spec);
+      ownRoom?.update(spec);
     }
   }
 
   // Feed real-time ray-traced probe from room-sound (`walls: [[dist, absorb, dx, dy, dz, matId?]]`)
   // or a 3D PBR room spec ({ width, height, depth, material / materials }).
   function setAcousticProfile(probeData, right = null) {
+    if (disposed) return;
     if (!probeData || typeof probeData !== 'object') {
       hasLiveProbe = false;
+      pbrProfile.floorMaterial = 'concrete';
       pbrProfile.solved = null;
+      pbrProfile.taps.length = 0;
+      ownRoom?.update({});
       return;
     }
-    analyzeRaytracedProbe(probeData, right || listenerRight, pbrProfile);
-    pbrProfile.solved = solveRoomAcoustics(probeData);
+    const probe = probeData.probe ?? probeData;
+    const floorRay = Array.isArray(probe.walls) ? probe.walls.find(w => w[3] < -0.9 && w[5] != null) : null;
+    pbrProfile.floorMaterial = probeData.materials?.floor ?? probeData.floorMaterial ?? floorRay?.[5] ?? probeData.material ?? 'concrete';
+    const orientation = right ?? probeData.right ?? probe.right ?? listenerRight;
+    const spec = { ...probeData, right: orientation };
+    analyzeRaytracedProbe(probe, orientation, pbrProfile);
+    pbrProfile.solved = ownRoom?.update(spec) ?? solveRoomAcoustics(spec);
     if (!pbrProfile.taps.length && pbrProfile.solved) {
       pbrProfile.roomSize = clamp(pbrProfile.solved.meanFreePath * 2.2, 3, 90);
       pbrProfile.absorb = pbrProfile.solved.alphaMid;
       pbrProfile.hfCutHz = pbrProfile.solved.hfCutHz;
       pbrProfile.metalRing = pbrProfile.solved.metalRing;
       pbrProfile.brightness = pbrProfile.solved.brightness;
+      setChamberTaps(spec);
     }
     roomSize = pbrProfile.roomSize;
     roomSoft = pbrProfile.absorb;
@@ -511,6 +561,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
   // Round-robin state per cue so consecutive footsteps, shots, clicks NEVER repeat the same variant
   const rrMap = new Map();
   let footSide = 1;
+  let rungSide = 1;
   function nextRR(key, count = 6) {
     const prev = rrMap.get(key) ?? -1;
     let idx = (prev + 1 + Math.floor(rng() * Math.max(1, count - 2))) % count;
@@ -519,15 +570,22 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     return idx;
   }
 
-  let underwaterDepth = 0;
-  function setUnderwater(depth = 0) {
+  // Immersion controls the air/water boundary. Hydrostatic pressure uses actual depth in metres.
+  let underwaterDepth = 0, waterDepthM = 0, submerged = false;
+  function setUnderwater(depth = 0, depthM = 0) {
     if (disposed) return;
-    const d = clamp(typeof depth === 'boolean' ? (depth ? 1 : 0) : Number(depth), 0, 1);
-    if (Math.abs(d - underwaterDepth) < 0.008) return;
+    if (!Number.isFinite(Number(depth))) return;
+    const d = clamp(Number(depth), 0, 1);
+    waterDepthM = d > 0 ? clamp(Number(depthM), 0, 100) : 0;
+    // Hysteresis avoids repeatedly gasping when bobbing around the surface.
+    const diving = !submerged && d >= 0.65;
+    const surfacing = submerged && d <= 0.15;
+    if (!diving && !surfacing && (d === underwaterDepth ||
+        (d > 0 && d < 1 && Math.abs(d - underwaterDepth) < 0.008))) return;
     underwaterDepth = d;
     const now = safeT(ctx.currentTime);
     for (const f of uwFilters) {
-      const targetCut = safeF(f._baseCut * Math.pow(360 / f._baseCut, d));
+      const targetCut = safeF(underwaterCutoffHz(d, f._baseCut));
       const targetQ = 0.68 + d * 0.95;
       if (f.frequency.setTargetAtTime) {
         f.frequency.setTargetAtTime(targetCut, now, 0.09);
@@ -536,6 +594,10 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
         f.frequency.value = targetCut;
         f.Q.value = targetQ;
       }
+    }
+    if (diving || surfacing) {
+      submerged = diving;
+      if (options.waterCues !== false) play(diving ? 'underwater_bubbles' : 'breath_gasp');
     }
   }
 
@@ -552,20 +614,20 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     }
   }
 
+  function stealVoice(now, priority) {
+    // Sets iterate in insertion order, so equal-priority ties evict the oldest.
+    let victim = null;
+    for (const v of activeVoices) {
+      if (v.priority <= priority && (!victim || v.priority < victim.priority)) victim = v;
+    }
+    if (!victim) return false;
+    victim.steal(now);
+    return true;
+  }
+
   function allocateVoice(priority, now, approxEnd) {
     pruneExpired(now);
-    if (activeVoices.size >= maxVoices) {
-      let victim = null;
-      for (const v of activeVoices) {
-        if (v.priority <= priority) {
-          if (!victim || v.priority < victim.priority || (v.priority === victim.priority && v.startedAt < victim.startedAt)) {
-            victim = v;
-          }
-        }
-      }
-      if (!victim) return null; // All active voices are higher priority
-      victim.steal(now);
-    }
+    if (activeVoices.size >= maxVoices && !stealVoice(now, priority)) return null;
 
     const voice = {
       id: nextVoiceId++,
@@ -749,14 +811,16 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       rm.connect(roomBus);
       voice.nodes.push(loc, rm);
     }
-    routingStats.totalPlayed++;
-    if (effectiveRoomSend > 0) {
-      routingStats.reverbRoutedCount++;
-      if (effectiveRoomSend < routingStats.minRoomSendObserved) {
-        routingStats.minRoomSendObserved = effectiveRoomSend;
+    // Automatic casing bounces have a separate room-only bus but share the gun voice.
+    if (!voice.routed) {
+      voice.routed = true;
+      routingStats.totalPlayed++;
+      if (effectiveRoomSend > 0) {
+        routingStats.reverbRoutedCount++;
+        routingStats.minRoomSendObserved = Math.min(effectiveRoomSend, routingStats.minRoomSendObserved);
       }
+      routingStats.lastRoomSend = effectiveRoomSend;
     }
-    routingStats.lastRoomSend = effectiveRoomSend;
     voice.nodes.push(bus);
     return bus;
   }
@@ -924,18 +988,19 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     const scale = clamp(Math.pow(roomSize / 16, 0.52), 0.45, 2.35);
     const level = (opts.gain ?? 0.36) * refl;
     if (level < 0.02) return;
-    const tapsWanted = opts.taps ?? 4;
+    const tapsWanted = Math.min(opts.taps ?? 4, compact ? 2 : 5);
     const baseCut = Math.min(opts.cut ?? 4400, pbrProfile.hfCutHz);
     const baseDec = (opts.dec ?? 0.18) * (0.72 + 0.48 * scale);
     const side0 = rng() < 0.5 ? -1 : 1;
     const buf = opts.buf || bufs.pink;
 
-    if (hasLiveProbe && pbrProfile.taps.length > 0) {
+    if (pbrProfile.solved) {
+      if (!pbrProfile.taps.length) return;
       const n = Math.min(tapsWanted, pbrProfile.taps.length);
       for (let i = 0; i < n; i++) {
         const tap = pbrProfile.taps[i];
-        const dt = Math.max(0.012, tap.dt * r(0.95, 1.05));
-        const g = level * clamp(tap.gain * 1.45, 0.14, 1.15) * Math.pow(0.76, i);
+        const dt = tap.dt;
+        const g = level * clamp(tap.gain * 1.45, 0, 1.15) * Math.pow(0.76, i);
         const cut = safeF(Math.min(opts.cut ?? 6400, tap.hfCut) * Math.pow(0.72, i));
         const dec = baseDec * (0.85 + i * 0.36);
         playNoise(buf, t + dt, {
@@ -1117,7 +1182,9 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
 
   // Physically modeled multi-bubble Minnaert chirp cluster (ascending f(t) = f0*(1 + k*t) with Poisson timing & stereo spread)
   function playBubbles(t, count, fLo, fHi, span, gain, bus, voice, stereoSpread = 0.48) {
-    const n = clamp(count | 0, 1, 10);
+    const n = clamp(count | 0, 1, compact ? 4 : 10);
+    const minRadius = minnaertRadiusMm(fHi);
+    const maxRadius = minnaertRadiusMm(fLo);
     let cursor = t + r(0.006, 0.018);
     const meanGap = span / (n + 0.5);
     for (let i = 0; i < n; i++) {
@@ -1125,7 +1192,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
         // Exponential / Poisson inter-arrival timing for natural irregular bubble bursts
         cursor += Math.min(span * 0.55, -Math.log(Math.max(0.05, rng())) * meanGap * 0.72);
       }
-      const f0 = r(fLo, fHi);
+      const f0 = minnaertFrequency(r(minRadius, maxRadius), waterDepthM);
       const d = r(0.022, 0.058);
       const pan = stereoSpread > 0 ? r(-stereoSpread, stereoSpread) : 0;
       playTone(cursor, {
@@ -1156,11 +1223,11 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
   }
 
   // Physically decaying bouncing debris/shell casing with stereo spread
-  function scatter(t, freq, gain, bus, voice, pan = 0) {
+  function scatter(t, freq, gain, bus, voice, pan = 0, impact = null) {
     const pts = [];
     let dt = 0, flight = r(0.064, 0.098), level = gain;
-    const rebound = r(0.55, 0.70);
-    for (let i = 0; i < 4; i++) {
+    const rebound = r(0.55, 0.70) * (impact ? impact.hardness : 1);
+    for (let i = 0; i < 4 && flight >= 0.009; i++) {
       const end = dt + Math.min(0.042, flight * 0.92);
       pts.push([dt + 0.002, level], [dt + 0.007, level * 0.30], [end, 0]);
       dt += flight;
@@ -1170,21 +1237,34 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     const p = pan || r(-0.42, 0.42);
     playNoise(bufs.crackle, t, { filter: 'bandpass', freq, q: 2.8, pts, pan: p }, bus, voice);
     playTone(t, { freq: freq * r(0.68, 0.84), pts: pts.map(([s, g]) => [s, g * 0.28]), pan: p }, bus, voice);
-    playTone(t, { freq: freq * r(1.18, 1.38), pts: pts.map(([s, g]) => [s, g * 0.14]), pan: p * 0.8 }, bus, voice);
+    if (!compact) playTone(t, { freq: freq * r(1.18, 1.38), pts: pts.map(([s, g]) => [s, g * 0.14]), pan: p * 0.8 }, bus, voice);
+  }
+
+  // A falling shell excites the brass and the floor separately. Softer surfaces
+  // shorten the intervals between bounces, water arrests the shell on impact.
+  function casingImpact(t, vol, voice, pan) {
+    const floor = resolvePbrMaterial(voice.floorMaterial ?? pbrProfile.floorMaterial);
+    const hit = floor.impactTimbre ?? resolvePbrMaterial('concrete').impactTimbre;
+    const bus = makeBus(t, vol, voice);
+    if (hit.family === 'water') {
+      playNoise(bufs.water, t, { freq: 1820, freqEnd: 480, q: 0.9, dec: 0.12, gain: 0.82, pan }, bus, voice);
+      playTone(t, { freq: hit.resonantHz, freqEnd: 160, freqDur: 0.035, dec: 0.08, gain: 0.32, pan }, bus, voice);
+      playBubbles(t + 0.008, 3, 620, 1600, 0.11, 0.20, bus, voice, 0.18);
+      return;
+    }
+    const brass = jit(3950, 0.08);
+    scatter(t, brass, 0.60 * hit.brightness, bus, voice, pan, hit);
+    playTone(t, { freq: hit.resonantHz, dec: hit.decayMs / 1000, gain: 0.34 * hit.hardness, pan }, bus, voice);
+    if (!compact) {
+      playTone(t, { freq: brass * 0.82, dec: 0.072 * hit.hardness, gain: 0.23 * hit.brightness, pan }, bus, voice);
+    }
   }
 
   let nextBrass = 0;
-  function brassCasing(t, vol, bus, voice) {
+  function brassCasing(t, vol, voice) {
     if (vol < 0.65 || t < nextBrass) return;
     nextBrass = t + 0.22;
-    const drop = t + r(0.28, 0.42);
-    // Distinct 3-bounce hollow brass casing ping panned slightly right (ejection port side!)
-    const fBase = jit(3950, 0.10);
-    scatter(drop, fBase, 0.16, bus, voice, r(0.28, 0.56));
-    playModal(drop, [
-      { f: fBase * 0.82, dec: 0.042, g: 0.09, pan: 0.42 },
-      { f: fBase * 1.48, dec: 0.026, g: 0.06, pan: 0.46 },
-    ], bus, voice);
+    casingImpact(t + r(0.28, 0.42), vol * 0.64, voice, r(0.28, 0.56));
   }
 
   // --- Weapons: VERY, VERY LOUD, CLOSE, VISCERAL & REALISTIC + PBR RAY-TRACED CHAMBER ECHOES ---
@@ -1214,7 +1294,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       playFM(slideT, { freq: jit(740, 0.06), ratio: 2.74, index: 780, indexDur: 0.016, atk: 0.001, dec: 0.030, gain: 0.26, pan: 0.14 }, bus, voice);
       // 5. Real-life stereo PBR wall slapbacks + cavernous hall bloom
       playChamberEcho(t, { gain: 0.56, taps: 4, cut: 4800, dec: 0.19, hallTail: true, tailDur: 0.64, tailCut: 1350, hallTailGain: 0.76, buf: bufs.pink }, bus, voice);
-      brassCasing(t, vol, bus, voice);
+      brassCasing(t, vol, voice);
     } else if (kind === 1) {
       // Heavy Rifle / Shotgun: THUNDEROUS DOOM/Half-Life close cannon slam + wide supersonic blast + bolt/pump rack + massive chamber echoes!
       const bus = makeBus(t, vol, voice, null, { directGain: 1.62, roomGain: 1.40 });
@@ -1239,7 +1319,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       playFM(p2, { freq: jit(540, 0.06), ratio: 2.66, index: 620, indexDur: 0.022, atk: 0.002, dec: 0.045, gain: 0.30, pan: 0.16 }, bus, voice);
       // 5. Huge 5-tap PBR chamber echo blast bouncing down tiled halls
       playChamberEcho(t, { gain: 0.74, taps: 5, cut: 5200, dec: 0.24, hallTail: true, tailDur: 0.88, tailCut: 1500, hallTailGain: 0.90, buf: bufs.pink }, bus, voice);
-      brassCasing(t + 0.10, vol, bus, voice);
+      brassCasing(t + 0.10, vol, voice);
     } else if (kind === 2) {
       // Old Pistol / Rapid Auto: vicious tight gunpowder bark + crisp mechanical action + snappy chamber slapback
       const bus = makeBus(t, vol, voice, null, { directGain: 1.44, roomGain: 1.05 });
@@ -1252,7 +1332,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
         { f: jit(3280, 0.06), dec: 0.015, g: 0.18, pan: 0.16 },
       ], bus, voice);
       playChamberEcho(t, { gain: 0.48, taps: 4, cut: 4400, dec: 0.16, hallTail: true, tailDur: 0.52, tailCut: 1200, hallTailGain: 0.65 }, bus, voice);
-      brassCasing(t, vol, bus, voice);
+      brassCasing(t, vol, voice);
     } else {
       // Stick Grenade Launch / Heavy Cannon: steel pin/breech clank + deep chest mortar thump + pressurized launch + chamber boom
       const bus = makeBus(t, vol, voice, null, { directGain: 1.54, roomGain: 1.32 });
@@ -1272,6 +1352,29 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     }
   }
 
+  function shatter(t, vol, voice, glass) {
+    const bus = makeBus(t, vol * 1.28, voice);
+    const { modalProfile: modes, impactTimbre: hit } = resolvePbrMaterial(glass ? 'glass' : 'planks');
+    // Break the panel first, then let individual fragments scatter and settle.
+    playNoise(bufs.gunpowder, t, {
+      filter: 'lowpass', freq: hit.resonantHz * 4, freqEnd: hit.resonantHz, dec: 0.12, gain: 0.88,
+    }, bus, voice);
+    playNoise(bufs.crackle, t + 0.008, {
+      freq: hit.resonantHz * 2, q: 1.2, pts: [[0.008, 1.1], [0.052, 0.7], [0.19, 0]],
+    }, bus, voice);
+    const fundamental = jit(modes.baseHz, 0.06);
+    for (let i = 0; i < (compact ? 2 : 3); i++) {
+      playTone(t, {
+        freq: fundamental * modes.ratios[i], dec: hit.decayMs * 0.0016 / (1 + i * 0.4),
+        gain: 0.48 / (i + 1), pan: r(-0.2, 0.2),
+      }, bus, voice);
+    }
+    for (let i = 0; i < (compact ? 1 : 3); i++) {
+      const fall = r(0.055, 0.11) + 0.072 * i;
+      scatter(t + fall, hit.resonantHz * r(1.4, 2.4), 0.58 / (i + 1), bus, voice, r(-0.6, 0.6), hit);
+    }
+  }
+
   // --- Complete Studio-Grade SFX Registry ---
   const sounds = {
     // ── Weapons & Combat ──
@@ -1279,6 +1382,40 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     gun1(t, vol, v) { discharge(t, vol, 1, v); },
     gun2(t, vol, v) { discharge(t, vol, 2, v); },
     gun3(t, vol, v) { discharge(t, vol, 3, v); },
+
+    shell_casing(t, vol, v) { casingImpact(t, vol, v, r(-0.18, 0.18)); },
+    crate_shatter(t, vol, v) { shatter(t, vol, v, false); },
+    target_shatter(t, vol, v) { shatter(t, vol, v, true); },
+
+    secret_cache(t, vol, v) {
+      const bus = makeBus(t, vol * 1.12, v);
+      // The spring latch strikes the crystal. Close modes beat against each
+      // other as a single decaying strike, without a sequence of notes.
+      playFM(t, { freq: jit(310), ratio: 2.57, index: 680, indexDur: 0.025, dec: 0.12, gain: 0.48 }, bus, v);
+      playNoise(bufs.crackle, t, { freq: 1540, dec: 0.11, gain: 0.54 }, bus, v);
+      const modes = resolvePbrMaterial('crystal').modalProfile;
+      const f = jit(modes.baseHz * 0.5, 0.018);
+      const strike = t + r(0.027, 0.045);
+      playModal(strike, [
+        { f, dec: 1.34, g: 0.33, pan: -0.16 },
+        { f: f + 3.6, dec: 1.06, g: 0.20, pan: 0.16 },
+        { f: f * modes.ratios[1], dec: 0.72, g: 0.16 },
+        { f: f * modes.ratios[2], dec: 0.38, g: 0.09 },
+      ], bus, v);
+    },
+
+    waypoint_ping(t, vol, v, kind) {
+      // Distance, occlusion and azimuth are applied before the room send.
+      // A sonar transducer rings briefly after each swept pulse.
+      const [freq, end, count, gap] = WAYPOINTS[kind];
+      const bus = makeBus(t, vol, v);
+      const arrival = t + v.distance / (pbrProfile.solved?.speedOfSound ?? 343.42);
+      for (let i = 0; i < count; i++) {
+        const start = arrival + gap * i;
+        playTone(start, { freq, freqEnd: end, freqDur: 0.065, atk: 0.006, dec: 0.24, gain: 0.46 }, bus, v);
+        playTone(start, { freq: freq * 2.07, atk: 0.003, dec: 0.068, gain: 0.12 }, bus, v);
+      }
+    },
 
     grenade_pin(t, vol, v) {
       const bus = makeBus(t, vol, v, null, { directGain: 1.15, roomGain: 0.32 });
@@ -1446,6 +1583,10 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     },
 
     // ── Water, Swimming & Hydro-Slides (stereo Minnaert bubble physics + warm displacement — zero harsh hiss) ──
+    underwater_bubbles(t, vol, v) {
+      const bus = makeBus(t, vol, v);
+      playBubbles(t, 7, 240, 680, 0.46, 0.32, bus, v, 0.52);
+    },
     splash(t, vol, v) {
       // Multi-stage pool plunge: buoyant cavity thump + stereo water sheet + Poisson Minnaert bubble chorus + tiled reflections
       const vi = nextRR('splash', 4);
@@ -1795,27 +1936,28 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     ladder_climb(t, vol, v) {
       // 1:1 realistic metal/steel ladder rung climb: alternating L/R rung clank + rubber boot grip + hollow rail ring
       const vi = nextRR('ladder_climb', 6);
-      const side = (vi & 1) ? 0.16 : -0.16;
-      const rungScale = [0.92, 0.98, 1.04, 0.95, 1.09, 0.89][vi];
+      rungSide *= -1;
+      const side = rungSide * 0.22;
+      const rungScale = 2 ** ((rungSide * 24 + r(-7, 7)) / 1200);
       const jt = r(0, 0.003);
-      const bus = makeBus(t, vol, v, null, { directGain: 1.08, roomGain: 0.44 });
+      const bus = makeBus(t, vol * 1.28, v);
       // 1. Rubber boot sole / gloved palm thump onto steel rung
       playNoise(bufs.brown, t + jt, { filter: 'lowpass', freq: jit(260 * rungScale, 0.10), atk: 0.002, dec: 0.044, gain: 0.42, pan: side * 0.6 }, bus, v);
       playTone(t + jt, { type: 'sine', freq: jit(128 * rungScale, 0.09), freqEnd: 56, freqDur: 0.036, atk: 0.002, dec: 0.048, gain: 0.34, pan: side * 0.5 }, bus, v);
       // 2. Crisp steel rung clank + faint hollow rail modal resonance
       playFM(t + jt + 0.004, {
-        freq: jit(440 * rungScale, 0.08),
+        freq: 440 * rungScale,
         ratio: [2.36, 2.52, 2.24, 2.46, 2.60, 2.30][vi],
         index: 380, indexEnd: 2, indexDur: 0.028,
-        atk: 0.001, dec: r(0.068, 0.108), gain: 0.28, pan: side,
+        atk: 0.002, dec: r(0.12, 0.18), gain: 0.38, pan: side,
       }, bus, v);
       playModal(t + jt + 0.002, [
-        { f: jit(1180 * rungScale, 0.07), dec: 0.042, g: 0.16, pan: side * 1.1 },
-        { f: jit(2420 * rungScale, 0.07), dec: 0.022, g: 0.09, pan: side * 1.2 },
+        { f: 1180 * rungScale, dec: 0.098, g: 0.20, pan: side * 1.1 },
+        { f: 2420 * rungScale, dec: 0.044, g: 0.09, pan: side * 1.2 },
       ], bus, v);
       // 3. Boot rubber grip scuff
       playNoise(bufs.crackle, t + jt + 0.008, { filter: 'bandpass', freq: jit(1560 * rungScale, 0.12), q: 1.9, atk: 0.003, dec: 0.046, gain: 0.24, pan: -side * 0.4 }, bus, v);
-      playChamberEcho(t, { gain: 0.14, taps: 2, cut: 3200, dec: 0.09 }, bus, v);
+      playChamberEcho(t, { gain: 0.20, taps: compact ? 1 : 2, cut: 3200, dec: 0.12 }, bus, v);
     },
 
     air_kick(t, vol, v) {
@@ -2065,6 +2207,40 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     // ── Upgraded Architectural Doors, Levers, Chests & 3D-UI Tactile Microswitches ──
     creak(t, vol, v) { sounds.door_open(t, vol, v); },
     door(t, vol, v) { sounds.door_open(t, vol, v); },
+
+    metal_gate(t, vol, v) {
+      const bus = makeBus(t, vol * 1.42, v);
+      const travel = r(0.49, 0.63);
+      const seat = t + travel;
+      const rt60 = clamp(pbrProfile.solved?.rt60Mid ?? 1.6, 0.1, 8);
+      const lowTail = clamp(pbrProfile.solved?.rt60Low ?? rt60, 0.1, 8);
+      // Hydraulic valve opens, pressure falls and the rollers coast to a stop.
+      playNoise(bufs.pink, t, {
+        freq: 2850, freqEnd: 720, freqDur: travel, q: 1.1,
+        pts: [[0.014, 1.15], [0.12, 0.88], [travel * 0.84, 0.36], [travel + 0.045, 0]], pan: -0.16,
+      }, bus, v);
+      playNoise(bufs.brown, t + 0.016, {
+        filter: 'lowpass', freq: 185, freqEnd: 420, freqDur: travel,
+        pts: [[0.065, 0.62], [travel * 0.85, 0.85], [travel, 0]], pan: 0.12,
+      }, bus, v);
+      // The track takes the weight while an inharmonic steel plate rings.
+      playTone(seat, {
+        freq: 91, freqEnd: 34, freqDur: 0.12, dec: 0.28 + 0.072 * lowTail,
+        gain: 0.76 + 0.045 * lowTail,
+      }, bus, v);
+      playFM(seat, { freq: jit(288, 0.04), ratio: 2.61, index: 890, indexDur: 0.065, dec: 0.28 + 0.08 * rt60, gain: 0.68 }, bus, v);
+      const plate = resolvePbrMaterial('metal').modalProfile;
+      const base = jit(plate.baseHz, 0.04);
+      for (let i = 0; i < (compact ? 2 : plate.ratios.length); i++) {
+        playTone(seat, {
+          freq: base * plate.ratios[i], dec: (0.44 + 0.15 * rt60) / (1 + 0.42 * i),
+          gain: 0.42 / (1 + 0.65 * i), pan: i % 2 ? -0.24 : 0.24,
+        }, bus, v);
+      }
+      playChamberEcho(seat, {
+        gain: 0.48, taps: 4, cut: 3400, dec: 0.21, hallTail: !compact, tailDur: 0.32 + rt60 * 0.22,
+      }, bus, v);
+    },
 
     door_open(t, vol, v) {
       // Heavy multi-stage architectural door opening: steel latch unclick -> pneumatic release -> stone/steel rail slide + iron groan -> cushioned frame stop + PBR chamber echo!
@@ -2498,9 +2674,11 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       }, bus, v);
     },
 
-    swim_breath(t, vol, v) {
+    swim_breath(t, vol, v) { sounds.breath_gasp(t, vol * 0.72, v); },
+
+    breath_gasp(t, vol, v) {
       // Crisp realistic surface-break recovery gasp after being underwater: warm vocal-tract intake + water droplets shedding
-      const bus = makeBus(t, vol * 0.72, v, 0.24);
+      const bus = makeBus(t, vol, v);
       const inDur = r(0.24, 0.32);
       const exStart = t + inDur + 0.08;
       const exDur = r(0.32, 0.42);
@@ -2849,18 +3027,23 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
   function play(name, volume = 1, from = null) {
     if (disposed || !ctx) return false;
     if (ctx.state && ctx.state !== 'running') return false;
-    const fn = sounds[name];
-    if (!fn) return false;
+    if (typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(PRIORITY, name)) return false;
+    const waypoint = name === 'waypoint_ping' || name.startsWith('ping_');
+    const kind = name === 'waypoint_ping' ? (from?.kind ?? 'look') : waypoint ? name.slice(5) : null;
+    if (waypoint && (typeof kind !== 'string' || !Object.prototype.hasOwnProperty.call(WAYPOINTS, kind))) return false;
+    const fn = waypoint ? sounds.waypoint_ping : sounds[name];
     let vol = clamp(Number.isFinite(volume) ? volume : 1, 0, 1);
     let resolvedFrom = null;
+    let distance = 0;
 
     // Support:
     //  1) Legacy 2-tuple [pan, lowpassCutoff]
     //  2) 3D world position [x, y, z] (computes pan, air-absorption lowpass & gain via setListener)
-    //  3) Spatial descriptor object { pos, pan, lp, gain, maxDist, occlusionLp }
-    if (Array.isArray(from)) {
+    //  3) Spatial descriptor { pos, pan, lp, gain, maxDist, occlusionLp, floorMaterial, kind }
+    if (Array.isArray(from) || ArrayBuffer.isView(from)) {
       if (from.length >= 3 && listenerPos) {
         const sp = computeSpatialFromListener(from, listenerPos, listenerRight);
+        distance = sp.dist;
         vol = clamp(vol * sp.gain, 0, 1);
         resolvedFrom = [sp.pan, sp.lp, sp.roomBoost];
       } else {
@@ -2875,6 +3058,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       }
       if (from.pos && listenerPos) {
         const sp = computeSpatialFromListener(from.pos, listenerPos, listenerRight, from);
+        distance = sp.dist;
         vol = clamp(vol * (from.applyDistanceGain === false ? 1 : sp.gain), 0, 1);
         resolvedFrom = [
           from.pan != null ? from.pan : sp.pan,
@@ -2892,10 +3076,12 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
 
     if (vol <= 0.0005) return false;
 
+    if (ownRoom && !ownRoom.getAcoustics()) ownRoom.update({});
     const now = safeT(ctx.currentTime);
-    const gap = MIN_GAP[name] || 0;
+    const trigger = waypoint ? 'ping_' + kind : name === 'swim_breath' ? 'breath_gasp' : name;
+    const gap = MIN_GAP[trigger] || 0;
     if (gap > 0) {
-      const prev = lastPlayedAt.get(name);
+      const prev = lastPlayedAt.get(trigger);
       if (prev != null && now - prev < gap) return false;
     }
 
@@ -2903,14 +3089,16 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     const voice = allocateVoice(prio, now, now + 0.25);
     if (!voice) return false;
 
-    lastPlayedAt.set(name, now);
+    voice.distance = distance;
+    voice.floorMaterial = from?.floorMaterial ?? from?.material;
+    lastPlayedAt.set(trigger, now);
     if (duckTarget && (name === 'boom' || name === 'roar' || name === 'slam' || name.startsWith('gun'))) {
-      const duckAmt = name === 'boom' || name === 'roar' ? 0.52 : 0.36;
-      try { duckTarget(clamp(duckAmt * vol, 0.1, 0.72), name === 'boom' ? 0.55 : 0.32); } catch {}
+      const duckAmt = name === 'boom' || name === 'roar' ? 0.62 : 0.38;
+      try { duckTarget(clamp(duckAmt * vol, 0.1, 0.76), name === 'boom' ? 0.55 : 0.32); } catch {}
     }
     spatialAt = resolvedFrom;
     try {
-      fn(now, vol, voice);
+      fn(now, vol, voice, kind);
       voice.finish();
       return true;
     } catch {
@@ -2931,7 +3119,10 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     computeSpatial,
     setUnderwater,
     setMaxVoices(n) {
-      maxVoices = clamp(Math.floor(Number(n) || 24), 4, 64);
+      maxVoices = voiceLimit(n);
+      const now = safeT(ctx.currentTime);
+      pruneExpired(now);
+      while (activeVoices.size > maxVoices) stealVoice(now, Infinity);
     },
     getActiveVoices() {
       pruneExpired(safeT(ctx.currentTime));
@@ -2965,6 +3156,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       }
       ownedNodes.length = 0;
       uwFilters.length = 0;
+      ownRoom?.dispose();
       lastPlayedAt.clear();
     },
   };

@@ -1,4 +1,4 @@
-// Harmony Physical PBR Acoustic & Reverb Simulation Engine (harmony-audio@0.7.0)
+// Harmony Physical PBR Acoustic & Reverb Simulation Engine (harmony-audio@0.8.0)
 // Accelerated by Pure Blood 0.0.26 WASM (`harmony-blood-dsp.wasm`) with seamless 1:1 JS fallback.
 // Zero-dependency browser/Node ES module — Safari & 2019 iPad voice-capped, LRU-cached & GC-clean.
 //
@@ -17,6 +17,8 @@
 //   7. minnaertFrequency() / minnaertRadiusMm() — Exact Minnaert bubble acoustics (f = 3.26 / r)
 
 import {
+  chamberEchoGainJs,
+  underwaterCutoffHzJs,
   getBloodDspSync,
   readyBloodDsp,
   isBloodDspReady,
@@ -69,6 +71,13 @@ export function minnaertRadiusMm(freqHz, depthM = 0) {
   const dsp = getBloodDspSync();
   if (dsp) return dsp.minnaertRadiusMm(f, d);
   return (3260 * Math.sqrt(1 + 0.098 * d)) / f;
+}
+
+/** Target for a smoothed Web Audio low-pass. Submersion is 0..1, not metres. */
+export function underwaterCutoffHz(submerged, airHz = 11800) {
+  const amount = clamp(Number(submerged));
+  const air = clamp(Number(airHz), 360, 20000);
+  return (getBloodDspSync()?.underwaterCutoffHz ?? underwaterCutoffHzJs)(amount, air);
 }
 
 /**
@@ -473,7 +482,7 @@ export function solveRoomAcoustics(spec = {}) {
   const c = 331.3 + 0.606 * tempC;
 
   // Derive 3D dimensions either from explicit dims/width/height/depth OR from ray-traced probe
-  const probe = s.probe || (Array.isArray(s.walls) || s.free != null ? s : null);
+  const probe = s.probe || (Array.isArray(s.walls) || s.free != null || s.absorb != null ? s : null);
   let W, H, D;
   if (Array.isArray(s.dims) && s.dims.length >= 3) {
     W = clamp(Number(s.dims[0]) || 10, 1.2, 160);
@@ -715,24 +724,103 @@ export function solveRoomAcoustics(spec = {}) {
 // ============================================================================
 // 4. Image-Source Early Reflections & Procedural Stereo PBR Convolution IR
 // ============================================================================
+function rightXZ(spec) {
+  const right = spec?.right ?? spec?.probe?.right;
+  const x = Number(right?.[0]), z = Number(right?.length >= 3 ? right[2] : right?.[1]);
+  const len = Math.hypot(x, z);
+  return Number.isFinite(len) && len > 0 ? [x / len, z / len] : [1, 0];
+}
+
+// Use the most nearly normal ray on each face. A missing return is an opening,
+// so never invent an opposite wall just from a single ray or a mean free path.
+function chamberPairs(spec, ac) {
+  const walls = (spec.probe ?? spec).walls;
+  const faces = ['left', 'right', 'floor', 'ceiling', 'front', 'back'];
+  const mats = spec.materials ?? {};
+  const pairs = [];
+  for (let axis = 0; axis < 3; axis++) {
+    let span = ac.dims[axis], a, b;
+    if (Array.isArray(walls) && walls.length) {
+      const hits = [null, null];
+      for (const w of walls) {
+        const component = Number(w[axis + 2]);
+        const alignment = Math.abs(component);
+        const side = component > 0 ? 1 : 0;
+        if (!(alignment >= 0.75 && alignment <= 1 && w[0] > 0) || alignment <= (hits[side]?.alignment ?? 0)) continue;
+        const alpha = clamp(Number(w[1] ?? ac.alphaMid), 0.015, 0.99);
+        const mat = w[5] != null ? resolvePbrMaterial(w[5]) : {
+          alphaLow: alpha * 0.72, alphaMid: alpha, alphaHigh: Math.min(1, alpha * 1.25),
+          scatter: Math.min(1, 0.15 + 0.85 * alpha),
+        };
+        hits[side] = { alignment, dist: w[0] * alignment, mat };
+      }
+      if (!hits[0] || !hits[1]) continue;
+      span = clamp(hits[0].dist + hits[1].dist, 1.2, 160);
+      a = hits[0].mat;
+      b = hits[1].mat;
+    } else {
+      const fallback = (axis !== 1 ? mats.walls : null) ?? spec.material ?? (spec.materials ? 'stone_ashlar' : ac);
+      a = resolvePbrMaterial(axis === 1 && ac.waterCoverage > 0.5 ? 'water_surface' : mats[faces[2 * axis]] ?? fallback);
+      b = resolvePbrMaterial(mats[faces[2 * axis + 1]] ?? fallback);
+    }
+    pairs.push({ axis, span, a, b });
+  }
+  return pairs;
+}
+
 /**
- * Compute 1st & 2nd order stereo image-source early reflection taps from room dimensions,
- * per-wall PBR materials, or live ray-traced probe walls.
+ * Specular slapback and flutter between opposing faces. Each round trip travels
+ * 2L metres. Keep the pressure loss separate from the spectral colour used by
+ * the stereo IR renderer. No additional DelayNodes or feedback loops.
  */
+export function computeChamberEchoTaps(spec = {}, solved = null, maxTaps = 6, forceJs = false) {
+  const ac = solved ?? solveRoomAcoustics(spec);
+  const confinement = ac.enclosure * (1 - ac.open);
+  if (confinement < 0.05 || maxTaps <= 0) return [];
+  const pairs = chamberPairs(spec ?? {}, ac);
+  const [rx, rz] = rightXZ(spec);
+  const panByAxis = [0.64 * rx, 0, 0.64 * rz];
+  const echoGain = forceJs ? chamberEchoGainJs : getBloodDspSync()?.chamberEchoGain ?? chamberEchoGainJs;
+  const taps = [];
+  for (let lap = 1; lap <= 4 && taps.length < maxTaps; lap++) {
+    const returns = [];
+    for (const { axis, span, a, b } of pairs) {
+      const distM = 2 * span * lap;
+      const delaySec = distM / ac.speedOfSound;
+      const sa = clamp(a.scatter ?? ac.scatter), sb = clamp(b.scatter ?? ac.scatter);
+      const reflect = band => ((1 - clamp(a[band] ?? ac[band])) * (1 - clamp(b[band] ?? ac[band]))) ** (lap / 2);
+      const reflMid = reflect('alphaMid');
+      const pressure = echoGain(span, a.alphaMid, b.alphaMid, sa, sb, lap);
+      const gain = confinement ** lap * pressure;
+      if (gain < 0.002 || delaySec > ac.rt60Mid) continue;
+      const pan = panByAxis[axis] * (lap % 2 ? 1 : -1);
+      returns.push({
+        kind: lap === 1 ? 'slapback' : 'flutter',
+        axis: ['width', 'height', 'depth'][axis], order: 2 * lap, lap,
+        delaySec, distM, pan, itdSec: -pan * 0.00032, gain,
+        reflLow: reflect('alphaLow'), reflMid,
+        reflHigh: reflect('alphaHigh') * Math.exp(-distM / 32),
+        metalRing: ((a.metalRing ?? 0) + (b.metalRing ?? 0)) * 0.5,
+      });
+    }
+    if (!returns.length) break;
+    // Reserve a first return per axis before taking the strongest repeats.
+    returns.sort((x, y) => y.gain - x.gain);
+    taps.push(...returns.slice(0, maxTaps - taps.length));
+  }
+  return taps.sort((a, b) => a.delaySec - b.delaySec);
+}
+
+/** First-order wall and second-order corner reflections. */
 export function computeImageSourceReflections(spec = {}, solved = null, maxTaps = 16) {
   const s = spec && typeof spec === 'object' ? spec : {};
   const ac = solved || solveRoomAcoustics(s);
   const c = ac.speedOfSound || SPEED_OF_SOUND_20C;
   const taps = [];
   const probe = s.probe || (Array.isArray(s.walls) ? s : null);
+  const [nx, nz] = rightXZ(s);
 
   if (probe && Array.isArray(probe.walls) && probe.walls.length) {
-    const right = Array.isArray(s.right) ? s.right : [1, 0];
-    const rx = Number(right[0]) || 1;
-    const rz = Number(right.length >= 3 ? right[2] : right[1]) || 0;
-    const rLen = Math.hypot(rx, rz) || 1;
-    const nx = rx / rLen, nz = rz / rLen;
-
     for (let i = 0; i < probe.walls.length && taps.length < maxTaps; i++) {
       const w = probe.walls[i];
       const d = Number(w[0]) || 0;
@@ -753,7 +841,7 @@ export function computeImageSourceReflections(spec = {}, solved = null, maxTaps 
         delaySec,
         distM: pathM,
         pan,
-        itdSec: pan * 0.00032,
+        itdSec: -pan * 0.00032,
         gain,
         reflLow: Math.sqrt(Math.max(0.01, 1 - alphaLow)),
         reflMid: refl,
@@ -775,14 +863,15 @@ export function computeImageSourceReflections(spec = {}, solved = null, maxTaps 
     // Slightly off-center listener inside the room so left/right reflections decorrelate naturally
     const lx = W * 0.43, ly = Math.min(H * 0.38, 1.75), lz = D * 0.46;
     const firstOrder = [
-      { dist: 2 * lx, pan: -0.82, mat: mLeft, open: 0 },
-      { dist: 2 * (W - lx), pan: 0.82, mat: mRight, open: 0 },
+      { dist: 2 * lx, pan: -0.82 * nx, mat: mLeft, open: 0 },
+      { dist: 2 * (W - lx), pan: 0.82 * nx, mat: mRight, open: 0 },
       { dist: 2 * ly, pan: 0.0, mat: mFloor, open: 0 },
       { dist: 2 * (H - ly), pan: 0.0, mat: mCeil, open: ac.open },
-      { dist: 2 * lz, pan: -0.14, mat: mFront, open: 0 },
-      { dist: 2 * (D - lz), pan: 0.14, mat: mBack, open: 0 },
+      { dist: 2 * lz, pan: -0.82 * nz, mat: mFront, open: 0 },
+      { dist: 2 * (D - lz), pan: 0.82 * nz, mat: mBack, open: 0 },
     ];
     for (const f of firstOrder) {
+      if (taps.length >= maxTaps) break;
       if (f.open > 0.85) continue;
       const delaySec = f.dist / c;
       if (delaySec > 0.28) continue;
@@ -792,7 +881,7 @@ export function computeImageSourceReflections(spec = {}, solved = null, maxTaps 
         delaySec,
         distM: f.dist,
         pan: f.pan,
-        itdSec: f.pan * 0.00032,
+        itdSec: -f.pan * 0.00032,
         gain: (keep * Math.sqrt(Math.max(0.01, 1 - f.mat.alphaMid))) / (1 + f.dist * 0.20),
         reflLow: Math.sqrt(Math.max(0.01, 1 - f.mat.alphaLow)) * keep,
         reflMid: Math.sqrt(Math.max(0.01, 1 - f.mat.alphaMid)) * keep,
@@ -802,29 +891,31 @@ export function computeImageSourceReflections(spec = {}, solved = null, maxTaps 
     }
     // 2nd-order corner reflections for genuine room dimensionality
     const corners = [
-      { dist: Math.hypot(2 * lx, 2 * lz), pan: -0.64, m1: mLeft, m2: mFront },
-      { dist: Math.hypot(2 * (W - lx), 2 * lz), pan: 0.64, m1: mRight, m2: mFront },
-      { dist: Math.hypot(2 * lx, 2 * (D - lz)), pan: -0.58, m1: mLeft, m2: mBack },
-      { dist: Math.hypot(2 * (W - lx), 2 * (D - lz)), pan: 0.58, m1: mRight, m2: mBack },
-      { dist: Math.hypot(2 * lx, 2 * (H - ly)), pan: -0.45, m1: mLeft, m2: mCeil, open: ac.open },
-      { dist: Math.hypot(2 * (W - lx), 2 * (H - ly)), pan: 0.45, m1: mRight, m2: mCeil, open: ac.open },
+      { x: -lx, z: -lz, m1: mLeft, m2: mFront },
+      { x: W - lx, z: -lz, m1: mRight, m2: mFront },
+      { x: -lx, z: D - lz, m1: mLeft, m2: mBack },
+      { x: W - lx, z: D - lz, m1: mRight, m2: mBack },
+      { x: -lx, z: 0, y: H - ly, m1: mLeft, m2: mCeil, open: ac.open },
+      { x: W - lx, z: 0, y: H - ly, m1: mRight, m2: mCeil, open: ac.open },
     ];
     for (const co of corners) {
       if (taps.length >= maxTaps) break;
       const keep = 1 - (co.open || 0) * 0.88;
       if (keep < 0.15) continue;
-      const delaySec = co.dist / c;
+      const distM = 2 * Math.hypot(co.x, co.z, co.y ?? 0);
+      const delaySec = distM / c;
       if (delaySec > 0.34) continue;
       const rLow = Math.sqrt(Math.max(0.01, (1 - co.m1.alphaLow) * (1 - co.m2.alphaLow))) * keep;
       const rMid = Math.sqrt(Math.max(0.01, (1 - co.m1.alphaMid) * (1 - co.m2.alphaMid))) * keep;
-      const rHigh = Math.sqrt(Math.max(0.01, (1 - co.m1.alphaHigh) * (1 - co.m2.alphaHigh))) * keep * Math.exp(-co.dist / 30);
+      const rHigh = Math.sqrt(Math.max(0.01, (1 - co.m1.alphaHigh) * (1 - co.m2.alphaHigh))) * keep * Math.exp(-distM / 30);
+      const pan = 0.82 * (co.x * nx + co.z * nz) / (distM / 2);
       taps.push({
         order: 2,
         delaySec,
-        distM: co.dist,
-        pan: co.pan,
-        itdSec: co.pan * 0.00032,
-        gain: (rMid * 0.72) / (1 + co.dist * 0.22),
+        distM,
+        pan,
+        itdSec: -pan * 0.00032,
+        gain: (rMid * 0.72) / (1 + distM * 0.22),
         reflLow: rLow,
         reflMid: rMid,
         reflHigh: rHigh,
@@ -841,19 +932,22 @@ export function computeImageSourceReflections(spec = {}, solved = null, maxTaps 
  *   - Image-source early reflections with per-wall 3-band absorption & ITD panning
  *   - 3-band frequency-dependent velvet-noise late diffuse tail matching solved Eyring RT60s
  *   - Subtle axial eigenmode room-body warmth & metallic/tiled flutter in hard specular chambers
- *   - Compact / 2019 iPad budget mode (caps length & sample rate cleanly)
+ *   - Compact / 2019 iPad budget mode (caps duration and total reflections)
  *
  * @returns {{ channels: [Float32Array, Float32Array], sampleRate: number, acoustics: object, taps: object[], durationSec: number }}
  */
 export function synthesizePbrImpulseResponse(spec = {}, opts = {}) {
   const compact = Boolean(opts.compact);
-  const sampleRate = clamp(Number(opts.sampleRate || (compact ? 24000 : 48000)), 12000, 96000);
+  const sampleRate = clamp(Number(opts.sampleRate || (compact ? 24000 : 48000)), 8000, 192000);
   const acoustics = solveRoomAcoustics(spec);
-  const taps = computeImageSourceReflections(spec, acoustics, compact ? 10 : 16);
-  const maxDur = clamp(Number(opts.maxDurationSec ?? (compact ? 2.4 : 4.5)), 0.25, 8.0);
+  const maxDur = clamp(Number(opts.maxDurationSec ?? (compact ? 2.4 : 4.5)), 0.25, compact ? 2.4 : 8.0);
   const maxRt = Math.max(acoustics.rt60Low, acoustics.rt60Mid, acoustics.rt60High);
   const durationSec = clamp(Math.max(0.22, maxRt * 1.12), 0.22, maxDur);
   const n = Math.max(256, Math.floor(durationSec * sampleRate));
+  const echoes = computeChamberEchoTaps(spec, acoustics, compact ? 4 : 6, opts.forceJs)
+    .filter(t => t.delaySec < durationSec);
+  const taps = computeImageSourceReflections(spec, acoustics, (compact ? 10 : 16) - echoes.length)
+    .concat(echoes).sort((a, b) => a.delaySec - b.delaySec);
 
   // Dominant low-frequency eigenmode resonators (top 3 axial modes) for physical room body
   const axialModes = acoustics.eigenmodes
@@ -863,7 +957,9 @@ export function synthesizePbrImpulseResponse(spec = {}, opts = {}) {
 
   // Fast-path: synthesize full 3-band Schroeder-diffused stereo PBR IR directly in Pure Blood 0.0.26 WASM!
   const dsp = getBloodDspSync();
-  if (dsp && !opts.forceJs) {
+  // The Blood renderer accepts 12–96 kHz and up to 384,000 samples.
+  // Outside that envelope synthesize at the requested rate in JS.
+  if (dsp && !opts.forceJs && sampleRate >= 12000 && sampleRate <= 96000 && n <= 384000) {
     const params16 = [
       sampleRate,
       acoustics.rt60Low,
@@ -1073,11 +1169,26 @@ export function synthesizePbrImpulseResponse(spec = {}, opts = {}) {
 // ============================================================================
 // 5. LRU PBR Impulse Response Cache & Crossfading Convolver Reverb Bus
 // ============================================================================
-function irSignature(spec, compact) {
+function irSignature(spec, compact, sr, opts) {
   const ac = solveRoomAcoustics(spec);
   const q = (v, step) => Math.round(v / step) * step;
+  const walls = (spec?.probe ?? spec)?.walls;
+  const rays = Array.isArray(walls) ? walls.slice(0, 16).map(w => [
+    q(w[0], 0.25), q(w[1], 0.05), q(w[2], 0.1), q(w[4], 0.1), w[5],
+  ].join(',')) : [];
+  // Equal mean absorption need not mean equal echoes (e.g. moving an
+  // absorber from the end of a corridor to its side).
+  const surfaces = chamberPairs(spec ?? {}, ac).map(({ axis, span, a, b }) => [
+    axis, q(span, 0.25), ...[a, b].flatMap(m => [
+      q(m.alphaLow, 0.04), q(m.alphaMid, 0.04), q(m.alphaHigh, 0.04), q(m.scatter, 0.05),
+    ]),
+  ].join(','));
   return [
     compact ? 'C' : 'F',
+    sr, opts.maxDurationSec, opts.seed, Boolean(opts.forceJs),
+    ...rightXZ(spec).map(v => q(v, 0.1)), ...rays,
+    ac.speedOfSound, q(ac.enclosure, 0.1), q(ac.submerged, 0.2), q(ac.rt60Mid, 0.2),
+    ...surfaces,
     q(ac.dims[0], 2), q(ac.dims[1], 1), q(ac.dims[2], 2),
     q(ac.alphaLow, 0.04), q(ac.alphaMid, 0.04), q(ac.alphaHigh, 0.05),
     q(ac.scatter, 0.1), q(ac.metalRing, 0.1), q(ac.open, 0.15), q(ac.waterCoverage, 0.2),
@@ -1092,8 +1203,9 @@ export function createPbrIrCache(ctx, { maxEntries = 14, compact = false, sample
   let hits = 0, misses = 0;
 
   function get(spec, opts = {}) {
-    const isCompact = opts.compact ?? compact;
-    const key = irSignature(spec, isCompact);
+    const isCompact = compact || Boolean(opts.compact);
+    const sr = ctx?.sampleRate || opts.sampleRate || sampleRate || (isCompact ? 24000 : 48000);
+    const key = irSignature(spec, isCompact, sr, opts);
     if (cache.has(key)) {
       const entry = cache.get(key);
       cache.delete(key);
@@ -1102,10 +1214,6 @@ export function createPbrIrCache(ctx, { maxEntries = 14, compact = false, sample
       return entry;
     }
     misses++;
-    const ctxRate = Number(ctx?.sampleRate);
-    const sr = Number.isFinite(ctxRate) && ctxRate >= 12000
-      ? ctxRate
-      : (opts.sampleRate || sampleRate || (isCompact ? 24000 : 48000));
     const synth = synthesizePbrImpulseResponse(spec, { ...opts, compact: isCompact, sampleRate: sr });
     let buffer = null;
     if (ctx && typeof ctx.createBuffer === 'function') {
@@ -1120,7 +1228,7 @@ export function createPbrIrCache(ctx, { maxEntries = 14, compact = false, sample
     }
     const entry = { key, buffer, ...synth };
     cache.set(key, entry);
-    while (cache.size > Math.max(2, maxEntries)) {
+    while (cache.size > Math.max(1, maxEntries)) {
       const oldest = cache.keys().next().value;
       cache.delete(oldest);
     }
@@ -1218,7 +1326,8 @@ export function createPbrConvolverRig(ctx, out, { compact = false, maxEntries = 
 
   function update(spec, opts = {}) {
     if (disposed) return lastAcoustics;
-    const entry = irCache.get(spec, opts);
+    // A delay-only device needs the room solution but never consumes an IR.
+    const entry = slots ? irCache.get(spec, opts) : { acoustics: solveRoomAcoustics(spec) };
     lastAcoustics = entry.acoustics;
     const wet = opts.wet != null ? clamp(Number(opts.wet), 0, 1) : entry.acoustics.wetMix;
     setParam(wetGain.gain, wet, 0.12);
@@ -1234,8 +1343,12 @@ export function createPbrConvolverRig(ctx, out, { compact = false, maxEntries = 
       lastKey = entry.key;
     } else if (fallbackNodes) {
       setParam(fallbackNodes.lp.frequency, entry.acoustics.hfCutHz, 0.12);
-      setParam(fallbackNodes.fb.gain, clamp(0.15 + entry.acoustics.rt60Mid * 0.14, 0.12, 0.82), 0.15);
-      lastKey = entry.key;
+      if (fallbackNodes.d1) {
+        const [echo] = computeChamberEchoTaps(spec, entry.acoustics, 1);
+        const delay = Math.min(echo?.delaySec ?? entry.acoustics.predelaySec, 0.49);
+        setParam(fallbackNodes.d1.delayTime, delay, 0.08);
+        setParam(fallbackNodes.fb.gain, echo ? Math.min(0.82, 10 ** (-3 * delay / entry.acoustics.rt60Mid)) : 0, 0.15);
+      }
     }
     return lastAcoustics;
   }
@@ -1471,10 +1584,12 @@ export default {
   resolvePbrMaterial,
   minnaertFrequency,
   minnaertRadiusMm,
+  underwaterCutoffHz,
   paHornEqGain,
   processHadamardLongHall,
   solveRoomAcoustics,
   computeImageSourceReflections,
+  computeChamberEchoTaps,
   synthesizePbrImpulseResponse,
   createPbrIrCache,
   createPbrConvolverRig,

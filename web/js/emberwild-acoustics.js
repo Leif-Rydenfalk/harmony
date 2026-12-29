@@ -218,8 +218,8 @@ export function analyzeRaytracedProbe(p, right = [1, 0], out = null) {
   };
   if (!p || typeof p !== 'object') return res;
 
-  const rx = Array.isArray(right) ? (Number(right[0]) || 1) : 1;
-  const rz = Array.isArray(right) ? (Number(right.length >= 3 ? right[2] : right[1]) || 0) : 0;
+  const rx = Number(right?.[0] ?? 1);
+  const rz = Number(right?.length >= 3 ? right[2] : right?.[1]) || 0;
   const rLen = Math.hypot(rx, rz) || 1;
   const nx = rx / rLen, nz = rz / rLen;
 

@@ -1,5 +1,20 @@
 namespace harmony_blood_dsp
 
+test "specular round trips lose pressure with spreading, absorption and scatter" {
+    let first = hb_chamber_echo_gain(10.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1i32)
+    assert(std.f32.abs(first - 1.0f32 / 4.6f32) < 0.00001f32)
+    let next = hb_chamber_echo_gain(10.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 2i32)
+    assert(next > 0.0f32 && next < first)
+    assert(hb_chamber_echo_gain(10.0f32, 0.75f32, 0.0f32, 0.0f32, 0.0f32, 2i32) < next * 0.26f32)
+    assert(hb_chamber_echo_gain(10.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1i32) == 0.0f32)
+}
+
+test "submersion cutoff spans air to water on a log scale" {
+    assert(hb_underwater_cutoff_hz(-1.0f32, 9000.0f32) == 9000.0f32)
+    assert(std.f32.abs(hb_underwater_cutoff_hz(0.5f32, 9000.0f32) - 1800.0f32) < 0.01f32)
+    assert(std.f32.abs(hb_underwater_cutoff_hz(2.0f32, 9000.0f32) - 360.0f32) < 0.01f32)
+}
+
 test "all 28 PBR materials and dungeon IDs have physical bounds" {
     assert(MATERIAL_COUNT == 28i32)
     for i in 0i32..28i32 {

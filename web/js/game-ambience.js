@@ -357,32 +357,16 @@ const genWorks = (L, R, sr, n) => {
   }
 };
 
-// Serene liminal Dream-mode resonant architectural harmonic bed (sunlit infinite tiled poolrooms & galleries)
+// Keep the legacy dream recipe and feature ID for games with saved mixes.
+// Only broadband airflow through the gallery, with no pitched backing layer.
 const genDream = (L, R, sr, n) => {
-  const pL = makePink(), pR = makePink();
-  const lpL = makeLow(640, sr), lpR = makeLow(640, sr);
-  const partials = [
-    [110.0,  0.34, 0.09, 0.0],
-    [164.81, 0.26, 0.13, 1.1],
-    [220.0,  0.22, 0.07, 2.3],
-    [293.66, 0.14, 0.11, 3.7],
-    [329.63, 0.11, 0.15, 4.9],
-    [440.0,  0.06, 0.19, 0.6],
-  ];
-  for (let i = 0; i < n; i++) {
-    const t = i / sr;
-    let sL = lpL(pL()) * 0.14;
-    let sR = lpR(pR()) * 0.14;
-    for (let k = 0; k < partials.length; k++) {
-      const [f, amp, rate, ph] = partials[k];
-      const swellL = 0.52 + 0.48 * Math.sin(TAU * rate * t + ph);
-      const swellR = 0.52 + 0.48 * Math.sin(TAU * rate * t + ph + 0.9);
-      const det = 1 + 0.0014 * Math.sin(TAU * 0.17 * t + k);
-      sL += Math.sin(TAU * f * det * t) * amp * swellL;
-      sR += Math.sin(TAU * f * (2 - det) * t + 0.4 * k) * amp * swellR;
+  for (const channel of [L, R]) {
+    const noise = makePink(), lp = makeLow(640, sr), bass = makeLow(95, sr);
+    const airflow = makeDrift(3.2, sr);
+    for (let i = 0; i < n; i++) {
+      const sample = lp(noise());
+      channel[i] = (sample - bass(sample)) * (0.75 + 0.25 * airflow());
     }
-    L[i] = sL;
-    R[i] = sR;
   }
 };
 
@@ -833,8 +817,8 @@ export const AMBIENCE_FEATURES = Object.freeze([
   feat('basement_wall_transmission', 'architectural_scale', 'Concrete Wall Low-End Bleed', 'plumbing', 'dynamics', [35, 280],
     'Multi-band wall TL filter', 'Bass thuds and plant hums transmitting through thick concrete partitions',
     n => clamp(n.occluded + n.works * 0.35) * (1 - n.wind * 0.8)),
-  feat('liminal_dorian_architectural_bed', 'architectural_scale', 'Serene Dream Liminal Gallery Bed', 'dream', 'bed', [110, 440],
-    'Dorian harmonic air choir', 'Whisper-quiet sunlit architectural resonance (strictly 0 in Nightmare!)',
+  feat('liminal_dorian_architectural_bed', 'architectural_scale', 'Gallery Airflow', 'dream', 'bed', [95, 640],
+    'Filtered turbulent air', 'Air moving through sunlit galleries',
     n => n.lit * (0.45 + 0.55 * Math.max(n.water, n.big)) * (1 - n.darkness) * (1 - n.nightmare) * (1 - n.boss)),
   feat('pillar_diffraction_shadow', 'architectural_scale', 'Colonnade Pillar Stereo Decorrelation', 'pbr_ir', 'dynamics', [250, 4200],
     'Fresnel pillar scattering', 'Natural stereo widening as waves diffract around dense room columns',
@@ -872,7 +856,7 @@ export const AMBIENCE_FEATURES = Object.freeze([
     'Crystalline stress fracture', 'Deep resonant ice shift and sparkling crystalline ping in frozen halls',
     n => n.ice * (0.35 + 0.65 * n.big) * (1 - n.sliding)),
   feat('orchard_breeze_chime', 'natural_biomes', 'Orchard Trellis Breeze Resonance', 'dream', 'modal', [220, 880],
-    'Soft harmonic air current', 'Whisper-soft tonal breeze across sunlit orchard arches',
+    'Filtered turbulent air', 'A soft breeze across sunlit orchard arches',
     n => n.canopy * n.lit * (1 - n.nightmare)),
   feat('brook_pebble_babble', 'natural_biomes', 'Shallow Pebble Stream Babble', 'skimmer', 'bed', [340, 2600],
     'Minnaert + gravel bed', 'Playful bubbling stream flowing over smooth cavern/orchard pebbles',
@@ -1058,7 +1042,15 @@ const pending = new Map();
  */
 export function createBufferMaker(ctx, { worker = true } = {}) {
   return (k, ...a) => {
+    // Both worker and inline IRs must be synthesized at the destination rate.
+    // AudioBufferSource ambience loops can still use their lower native rate.
+    if (k === 'pbr_ir') a[1] = { ...a[1], sampleRate: ctx.sampleRate };
+    if (k === 'ir') a[1] = ctx.sampleRate;
+    const fn = AMBIENCE_RECIPES[k];
+    if (!fn) return Promise.reject(new Error(`Unknown ambience recipe: ${k}`));
     const pack = ([d, sr]) => {
+      // Re-render a stale worker response instead of relabelling samples.
+      if ((k === 'ir' || k === 'pbr_ir') && sr !== ctx.sampleRate) [d, sr] = fn(...a);
       const b = ctx.createBuffer(d.length, d[0].length, sr);
       d.forEach((v, c) => {
         if (b.copyToChannel) b.copyToChannel(v, c);
@@ -1066,25 +1058,40 @@ export function createBufferMaker(ctx, { worker = true } = {}) {
       });
       return b;
     };
-    const fn = AMBIENCE_RECIPES[k];
-    if (!fn) return Promise.reject(new Error(`Unknown ambience recipe: ${k}`));
     if (!worker || ctx.startRendering || typeof Worker === 'undefined') {
       return Promise.resolve(pack(fn(...a)));
     }
     try {
       if (!sharedWorker) {
         sharedWorker = new Worker(new URL('./game-ambience.js', import.meta.url), { type: 'module' });
-        sharedWorker.onmessage = e => {
-          pending.get(e.data[0])?.(e.data.slice(1));
-          pending.delete(e.data[0]);
+        const current = sharedWorker;
+        current.onmessage = e => {
+          const [id, ...result] = e.data;
+          const finish = pending.get(id);
+          pending.delete(id);
+          finish?.(result);
         };
-        sharedWorker.onerror = () => {
+        current.onmessageerror = current.onerror = () => {
+          if (current !== sharedWorker) return;
           sharedWorker = null;
+          current.terminate();
+          const waiting = [...pending.values()];
+          pending.clear();
+          for (const finish of waiting) finish();
         };
       }
-      return new Promise(resolve => {
-        pending.set(++reqId, v => resolve(pack(v)));
-        sharedWorker.postMessage([reqId, k, ...a]);
+      return new Promise((resolve, reject) => {
+        const id = ++reqId;
+        const finish = result => {
+          try { resolve(pack(result ?? fn(...a))); }
+          catch (err) { reject(err); }
+        };
+        pending.set(id, finish);
+        try { sharedWorker.postMessage([id, k, ...a]); }
+        catch {
+          pending.delete(id);
+          finish();
+        }
       });
     } catch {
       return Promise.resolve(pack(fn(...a)));
@@ -1731,7 +1738,7 @@ export function createGameAmbience(ctx, out, room = out, make = createBufferMake
       }
     }
 
-    // 2) Lit rooms: HVAC ventilation ducts, ballast hum, wall plumbing & Dream harmonic bed
+    // 2) Lit rooms: HVAC ventilation ducts, ballast hum, wall plumbing and gallery air
     const airLevel = (0.24 + 0.10 * big) * (0.18 + 0.82 * lit) * quiet * (1 - 0.85 * w);
     to('air', airLevel, darkness > 0.5 ? 1.6 : 2.0);
     if (airLP) {

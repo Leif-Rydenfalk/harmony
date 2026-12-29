@@ -1,9 +1,9 @@
 {
   "name": "harmony-audio",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "type": "module",
   "license": "MIT",
-  "description": "Harmony (music.ce-net.com) — Pure Blood 0.0.26 WASM Ray-Traced PBR Acoustics & 8-Line Hadamard FDN Reverb, 116-Feature Room/Water Ambience, Rare 3D Diegetic PA Speaker Orchestral Music, Spatial Game SFX & Foley",
+  "description": "Ray-traced chamber acoustics, underwater ambience, spatial game effects and rare in-world PA music with Blood 0.0.26 WebAssembly DSP",
   "homepage": "https://music.ce-net.com",
   "repository": {
     "type": "git",
@@ -35,7 +35,7 @@
     "build:wasm": "cd crates/aetherplant-dsp && cargo build --release --target wasm32-unknown-unknown && mkdir -p ../../web/pkg && cp target/wasm32-unknown-unknown/release/aetherplant_bg.wasm ../../web/pkg/aetherplant_bg.wasm",
     "render:orchestra": "node scripts/render-orchestra.mjs",
     "dev": "node server.mjs",
-    "test": "node --test test/aetherplant.test.mjs test/game-sfx.test.mjs test/game-music.test.mjs test/sfx-spectral.test.mjs test/pbr-acoustics.test.mjs test/blood-dsp-harmony-070.test.mjs",
-    "test:sfx": "node --test test/game-sfx.test.mjs test/game-music.test.mjs test/sfx-spectral.test.mjs test/pbr-acoustics.test.mjs test/blood-dsp-harmony-070.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:sfx": "node --test test/game-*.test.mjs test/sfx-spectral.test.mjs test/pbr-*.test.mjs test/blood-dsp-*.test.mjs"
   }
 }

@@ -35,6 +35,26 @@ pub fn hb_minnaert_radius_mm(freq_hz: f32, depth_m: f32) -> f32 {
     minnaert_radius_mm_impl(freq_hz, depth_m)
 }
 
+/// Pressure of a specular return after crossing the chamber twice per lap.
+/// Absorption and scattering are energy fractions at each opposing surface.
+@export("hb_chamber_echo_gain")
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn hb_chamber_echo_gain(span_m: f32, alpha_a: f32, alpha_b: f32, scatter_a: f32, scatter_b: f32, lap: i32) -> f32 {
+    let n = clamp_i32(lap, 1i32, 8i32).to_f32()
+    let path = 2.0f32 * clamp_f32(span_m, 1.2f32, 160.0f32) * n
+    let a = (1.0f32 - clamp_f32(alpha_a, 0.0f32, 1.0f32)) * (1.0f32 - clamp_f32(scatter_a, 0.0f32, 1.0f32))
+    let b = (1.0f32 - clamp_f32(alpha_b, 0.0f32, 1.0f32)) * (1.0f32 - clamp_f32(scatter_b, 0.0f32, 1.0f32))
+    std.f32.pow(a * b, 0.5f32 * n) / (1.0f32 + path * 0.18f32)
+}
+
+/// Log-frequency interpolation for a listener crossing the water surface.
+@export("hb_underwater_cutoff_hz")
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn hb_underwater_cutoff_hz(submerged: f32, air_hz: f32) -> f32 {
+    let air = clamp_f32(air_hz, 360.0f32, 20000.0f32)
+    air * std.f32.pow(360.0f32 / air, clamp_f32(submerged, 0.0f32, 1.0f32))
+}
+
 @export("hb_pa_horn_eq_gain")
 pub fn hb_pa_horn_eq_gain(freq_hz: f32, horn_res_hz: f32, distance_m: f32, wall_loss_hi_db: f32) -> f32 {
     pa_horn_eq_gain_impl(freq_hz, horn_res_hz, distance_m, wall_loss_hi_db)

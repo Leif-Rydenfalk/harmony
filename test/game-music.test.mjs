@@ -179,7 +179,7 @@ function createMockAudioContext(opts = {}) {
   return ctx;
 }
 
-test('MUSIC_THEMES & aether-api re-exports expose all 5 Harmony adaptive themes', () => {
+test('MUSIC_THEMES & aether-api retain all 5 Harmony theme descriptors', () => {
   assert.equal(apiCreateGameMusic, createGameMusic);
   assert.equal(apiMusicThemes, MUSIC_THEMES);
   assert.equal(makeMusic, createGameMusic);
@@ -190,14 +190,14 @@ test('MUSIC_THEMES & aether-api re-exports expose all 5 Harmony adaptive themes'
   }
 });
 
-test('createGameMusic transitions smoothly across Dream, Sky, Deep, Nightmare, and escalating Boss modes', () => {
+test('createGameMusic tracks all five moods without starting any score, even in Boss mode', () => {
   const ctx = createMockAudioContext({ sampleRate: 48000 });
   const music = createGameMusic(ctx, ctx.destination, { maxVoices: 18, seed: 42 });
 
   // 1. Default Dream mode
   assert.equal(music.getState().theme, 'dream');
   music._tickPhrase();
-  assert.ok(music.getState().activeVoices > 0);
+  assert.equal(music.getState().activeVoices, 0);
   ctx.advance(6);
   ctx.flushEnded();
   assert.equal(music.getState().activeVoices, 0);
@@ -241,30 +241,35 @@ test('createGameMusic transitions smoothly across Dream, Sky, Deep, Nightmare, a
   }
   assert.equal(music.getState().activeVoices, 0);
 
+  assert.equal(ctx.sources.length, 0, 'legacy ticks must not allocate a single audio source');
   music.dispose();
   assert.equal(music.getState().disposed, true);
   assert.equal(music.getState().activeVoices, 0);
 });
 
-test('all key-coherent stingers fire cleanly and strict voice cap protects 2019 iPad Safari', () => {
+test('stingers stay silent and repeated legacy calls respect the PA voice cap on 2019 iPad Safari', () => {
   const ctx = createMockAudioContext({ sampleRate: 44100 });
   const music = createGameMusic(ctx, ctx.destination, { maxVoices: 6, seed: 7 });
 
   for (const kind of ['victory', 'won', 'level_unlock', 'lvl', 'discovery', 'relic', 'boss_intro', 'boss_phase']) {
-    assert.equal(music.triggerStinger(kind, { volume: 0.85 }), true, `stinger '${kind}' failed`);
+    assert.equal(music.triggerStinger(kind, { volume: 0.85 }), false, `stinger '${kind}' played`);
     assert.ok(music.getState().activeVoices <= 6, `exceeded voice cap on ${kind}: ${music.getState().activeVoices}`);
     ctx.advance(5);
     ctx.flushEnded();
     assert.equal(music.getState().activeVoices, 0, `leaked voices on ${kind}`);
   }
 
-  // Stress test: flood boss steps + phrases + stingers simultaneously
+  assert.equal(ctx.sources.length, 0);
+  assert.equal(music.triggerSpeaker([4, 3, 5]).spawned, true);
+  const paVoices = music.getState().activeVoices;
+  assert.ok(paVoices > 0 && paVoices <= 6);
+  // Stress test: flood boss steps + phrases + stingers during a PA transmission
   music.setMood({ boss: 1, bossRage: 1 });
   for (let i = 0; i < 32; i++) {
     music._tickBoss();
     if (i % 4 === 0) music._tickPhrase();
     if (i % 8 === 0) music.triggerStinger('boss_phase');
-    assert.ok(music.getState().activeVoices <= 6, `exceeded maxVoices=6: ${music.getState().activeVoices}`);
+    assert.equal(music.getState().activeVoices, paVoices);
     ctx.advance(0.05);
   }
 
@@ -302,15 +307,26 @@ test('Safari fallback (no StereoPanner / PeriodicWave / Delay), mute/pause/resum
   assert.equal(legacyMusic.triggerStinger('victory'), false);
   legacyMusic.resume();
   assert.equal(legacyMusic.getState().paused, false);
-  assert.equal(legacyMusic.triggerStinger('victory'), true);
+  assert.equal(legacyMusic.triggerStinger('victory'), false);
   // Malformed mood values must never throw
   legacyMusic.setMood(null);
   legacyMusic.setMood({ boss: NaN, sky: Infinity, dark: -5, roomSize: NaN });
+  assert.equal(legacyCtx.sources.length, 0);
+  // Without a sample source the small JS fallback still obeys the cap and
+  // stops using the context clock even without game-loop ticks or timers.
+  legacyCtx.createBufferSource = undefined;
+  assert.equal(legacyMusic.triggerSpeaker([1, 0, 3]).spawned, true);
+  assert.equal(legacyMusic.getState().activeVoices, 3);
+  legacyCtx.advance(60);
+  legacyCtx.flushEnded();
+  assert.equal(legacyMusic.getState().activeVoices, 0);
+  assert.ok(legacyCtx.sources.every(s => s.disconnected));
   legacyMusic.dispose();
 
   // OfflineAudioContext mode schedules deterministically without real timers
   const offlineCtx = createMockAudioContext({ offline: true });
   const offMusic = createGameMusic(offlineCtx, offlineCtx.destination, { seed: 11 });
   offMusic.setMood({ boss: 0.8 });
+  assert.equal(offlineCtx.sources.length, 0);
   offMusic.dispose();
 });

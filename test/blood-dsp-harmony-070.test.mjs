@@ -129,7 +129,7 @@ test('100% of game SFX cues (including wrist clicks, breathing & heartbeat) rout
   rig.dispose();
 });
 
-test('createDiegeticSpeakerMusic: ZERO non-diegetic background music, rare 8-12% room roll, 210-360s cooldown, 3D PA speaker + 0.85-0.94 wet reverb', () => {
+test('createDiegeticSpeakerMusic: ZERO non-diegetic background music, rare 8-12% room roll, 210-360s cooldown, 3D PA speaker + 0.86-0.95 wet reverb', () => {
   const ctx = new OfflineAudioContext({ sampleRate: SR });
   // Attach mock createPanner to verify 3D world-positioned PannerNode wiring
   const pannersCreated = [];
@@ -164,7 +164,7 @@ test('createDiegeticSpeakerMusic: ZERO non-diegetic background music, rare 8-12%
   assert.equal(initState.activeVoices, 0);
   assert.equal(initState.has3dPanner, true);
   assert.ok(mainPanner, 'Must instantiate a 3D PannerNode');
-  assert.ok(initState.wetSend >= 0.85 && initState.wetSend <= 0.94, `wetSend=${initState.wetSend}`);
+  assert.ok(initState.wetSend >= 0.86 && initState.wetSend <= 0.95, `wetSend=${initState.wetSend}`);
   assert.ok(initState.drySend <= 0.18, `drySend=${initState.drySend}`);
   assert.equal(initState.minCooldownSec, DIEGETIC_SPEAKER_DEFAULTS.minCooldownSec);
   assert.equal(initState.maxCooldownSec, DIEGETIC_SPEAKER_DEFAULTS.maxCooldownSec);
@@ -210,7 +210,7 @@ test('createDiegeticSpeakerMusic: ZERO non-diegetic background music, rare 8-12%
   assert.ok(farOccluded.occluded === true);
   assert.ok(farOccluded.lowpassHz < near.lowpassHz, `Concrete wall must muffle PA highs (${farOccluded.lowpassHz} < ${near.lowpassHz})`);
   assert.ok(farOccluded.drySend < near.drySend, `Walking away/occluded must dissolve dry send (${farOccluded.drySend} < ${near.drySend})`);
-  assert.ok(farOccluded.wetSend >= 0.85 && farOccluded.wetSend <= 0.94, `Wet reverb send must stay very high (${farOccluded.wetSend})`);
+  assert.ok(farOccluded.wetSend >= 0.86 && farOccluded.wetSend <= 0.95, `Wet reverb send must stay very high (${farOccluded.wetSend})`);
 
   // 5) Render live 48 kHz PCM audio from the Blood WASM PA speaker through PBR Convolver -> real signal, zero NaN!
   const [L, R] = ctx.render(0.45);
