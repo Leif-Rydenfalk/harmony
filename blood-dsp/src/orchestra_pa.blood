@@ -1,0 +1,269 @@
+namespace harmony_blood_dsp
+
+@derive(Copy)
+priv struct BiquadFilter {
+    b0: f32
+    b1: f32
+    b2: f32
+    a1: f32
+    a2: f32
+    z1: f32
+    z2: f32
+}
+
+priv fn biquad_peaking(sr: f32, freq: f32, q_in: f32, gain_db: f32) -> BiquadFilter {
+    let f = clamp_f32(freq, 25.0f32, sr * 0.44f32)
+    let q = clamp_f32(q_in, 0.3f32, 18.0f32)
+    let a = std.f32.pow(10.0f32, gain_db / 40.0f32)
+    let w0 = TAU_F32 * f / sr
+    let alpha = std.f32.sin(w0) / (2.0f32 * q)
+    let cosw = std.f32.cos(w0)
+    let a0 = 1.0f32 + alpha / a
+    let inv = 1.0f32 / a0
+    BiquadFilter {
+        b0: (1.0f32 + alpha * a) * inv,
+        b1: (-2.0f32 * cosw) * inv,
+        b2: (1.0f32 - alpha * a) * inv,
+        a1: (-2.0f32 * cosw) * inv,
+        a2: (1.0f32 - alpha / a) * inv,
+        z1: 0.0f32,
+        z2: 0.0f32,
+    }
+}
+
+priv fn biquad_highpass(sr: f32, freq: f32, q_in: f32) -> BiquadFilter {
+    let f = clamp_f32(freq, 30.0f32, sr * 0.44f32)
+    let q = clamp_f32(q_in, 0.4f32, 12.0f32)
+    let w0 = TAU_F32 * f / sr
+    let alpha = std.f32.sin(w0) / (2.0f32 * q)
+    let cosw = std.f32.cos(w0)
+    let inv = 1.0f32 / (1.0f32 + alpha)
+    BiquadFilter {
+        b0: ((1.0f32 + cosw) * 0.5f32) * inv,
+        b1: (-(1.0f32 + cosw)) * inv,
+        b2: ((1.0f32 + cosw) * 0.5f32) * inv,
+        a1: (-2.0f32 * cosw) * inv,
+        a2: (1.0f32 - alpha) * inv,
+        z1: 0.0f32,
+        z2: 0.0f32,
+    }
+}
+
+priv fn biquad_lowpass(sr: f32, freq: f32, q_in: f32) -> BiquadFilter {
+    let f = clamp_f32(freq, 30.0f32, sr * 0.44f32)
+    let q = clamp_f32(q_in, 0.4f32, 12.0f32)
+    let w0 = TAU_F32 * f / sr
+    let alpha = std.f32.sin(w0) / (2.0f32 * q)
+    let cosw = std.f32.cos(w0)
+    let inv = 1.0f32 / (1.0f32 + alpha)
+    BiquadFilter {
+        b0: ((1.0f32 - cosw) * 0.5f32) * inv,
+        b1: (1.0f32 - cosw) * inv,
+        b2: ((1.0f32 - cosw) * 0.5f32) * inv,
+        a1: (-2.0f32 * cosw) * inv,
+        a2: (1.0f32 - alpha) * inv,
+        z1: 0.0f32,
+        z2: 0.0f32,
+    }
+}
+
+priv fn biquad_tick(mut f: BiquadFilter, x: f32) -> f32 {
+    let y = f.b0 * x + f.z1
+    f.z1 = f.b1 * x - f.a1 * y + f.z2
+    f.z2 = f.b2 * x - f.a2 * y
+    y
+}
+
+priv fn eval_bowed_helmholtz(phase: f32, bow_pressure: f32) -> f32 {
+    let ph = phase * TAU_F32
+    let bright = 1.0f32 + 0.35f32 * bow_pressure
+    let s1 = std.f32.sin(ph + 0.19f32) * 1.00f32
+    let s2 = std.f32.sin(ph * 2.0f32 + 0.38f32) * 0.62f32
+    let s3 = std.f32.sin(ph * 3.0f32 + 0.57f32) * 0.38f32 * bright
+    let s4 = std.f32.sin(ph * 4.0f32 + 0.76f32) * 0.22f32 * bright
+    let s5 = std.f32.sin(ph * 5.0f32 + 0.95f32) * 0.15f32 * bright
+    let s6 = std.f32.sin(ph * 6.0f32 + 1.14f32) * 0.09f32 * bright
+    (s1 + s2 + s3 + s4 + s5 + s6) * 0.30f32
+}
+
+priv fn eval_cathedral_organ(phase: f32, breath: f32) -> f32 {
+    let ph = phase * TAU_F32
+    // Principal 8' + Octave 4' + Twelfth 2-2/3' + Superoctave 2' + subtle pipe chiff
+    let p8 = std.f32.sin(ph) * 0.58f32
+    let p4 = std.f32.sin(ph * 2.0f32) * 0.36f32
+    let p12 = std.f32.sin(ph * 3.0f32) * 0.18f32 * (0.7f32 + 0.3f32 * breath)
+    let p2 = std.f32.sin(ph * 4.0f32) * 0.11f32
+    let p17 = std.f32.sin(ph * 5.0f32) * 0.06f32
+    (p8 + p4 + p12 + p2 + p17) * 0.52f32
+}
+
+priv fn eval_distant_bell(phase: f32, env_hi: f32) -> f32 {
+    let ph = phase * TAU_F32
+    // Inharmonic celesta/carillon partials
+    let f1 = std.f32.sin(ph) * 0.62f32
+    let f2 = std.f32.sin(ph * 2.003f32) * 0.28f32 * env_hi
+    let f3 = std.f32.sin(ph * 2.756f32) * 0.18f32 * env_hi
+    let f4 = std.f32.sin(ph * 4.070f32) * 0.10f32 * env_hi * env_hi
+    (f1 + f2 + f3 + f4) * 0.65f32
+}
+
+@overflow(wrap)
+priv fn pa_rng_step(s: u32) -> u32 {
+    let x: u32 = if s == 0u32 { 0xCAFE7070u32 } else { s }
+    x = x ^ (x << 13u32)
+    x = x ^ (x >> 17u32)
+    x = x ^ (x << 5u32)
+    x
+}
+
+/// Live `music.ce-net.com` Orchestral / Cathedral Organ / Distant Bell Voice Kernel in Pure Blood 0.0.26,
+/// shaped through a 380-3400 Hz ceiling PA speaker horn bandpass EQ, nasal 1.35 kHz horn resonance,
+/// asymmetric transformer saturation, and internal PA horn cavity diffusion.
+///
+/// phrase_kind: 0 = Bowed Cello/Viola Duet, 1 = Cathedral Pipe Organ, 2 = Distant Celesta/Carillon Bells
+pub fn render_pa_phrase_impl(
+    mut out_l: Vec<f32>,
+    mut out_r: Vec<f32>,
+    n_samples: i32,
+    sr_in: f32,
+    phrase_kind: i32,
+    root_hz_in: f32,
+    rt60_in: f32,
+    pa_drive_in: f32,
+    seed: u32,
+) -> i32 {
+    let n = clamp_i32(n_samples, 512i32, 384000i32)
+    if out_l.len() < n.to_u64() || out_r.len() < n.to_u64() {
+        return -1i32
+    }
+
+    let sr = clamp_f32(sr_in, 12000.0f32, 96000.0f32)
+    let inv_sr = 1.0f32 / sr
+    let root = clamp_f32(root_hz_in, 55.0f32, 880.0f32)
+    let pa_drive = clamp_f32(pa_drive_in, 0.2f32, 2.5f32)
+    let dur_sec = n.to_f32() * inv_sr
+    let kind = clamp_i32(phrase_kind, 0i32, 2i32)
+
+    // 4-step haunting D Dorian / Aeolian chamber progression (semitone ratios)
+    let seq_a: [f32; 4] = [1.0000f32, 1.1892f32, 1.3348f32, 1.1225f32] // root, m3, P4, M2
+    let seq_b: [f32; 4] = [1.4983f32, 1.6818f32, 1.4983f32, 1.3348f32] // P5, M6, P5, P4
+    let seq_c: [f32; 4] = [2.0000f32, 1.7818f32, 2.2449f32, 2.0000f32] // oct, m7, M9, oct
+
+    // Wooden orchestral body resonator (2 key corpus formants) + PA Horn EQ (380-3400 Hz + 1350 Hz peak)
+    let body1 = biquad_peaking(sr, 280.0f32, 3.2f32, 4.5f32)
+    let body2 = biquad_peaking(sr, 1180.0f32, 2.2f32, 4.0f32)
+    let hp_l = biquad_highpass(sr, 380.0f32, 0.85f32)
+    let lp_l = biquad_lowpass(sr, 3400.0f32, 0.90f32)
+    let horn_l = biquad_peaking(sr, 1350.0f32, 2.3f32, 4.6f32)
+    let hp_r = biquad_highpass(sr, 380.0f32, 0.85f32)
+    let lp_r = biquad_lowpass(sr, 3400.0f32, 0.90f32)
+    let horn_r = biquad_peaking(sr, 1350.0f32, 2.3f32, 4.6f32)
+
+    let ph_a: f32 = 0.0f32
+    let ph_b: f32 = 0.17f32
+    let ph_c: f32 = 0.41f32
+    let ph_hum: f32 = 0.0f32
+    let rng: u32 = if seed == 0u32 { 0xA11CE777u32 } else { seed }
+
+    let step_dur = clamp_f32(dur_sec * 0.25f32, 0.03f32, 16.0f32)
+    let fade_in_dur = clamp_f32(if dur_sec * 0.12f32 < 0.35f32 { dur_sec * 0.12f32 } else { 0.35f32 }, 0.008f32, 0.35f32)
+    let fade_out_dur = clamp_f32(if dur_sec * 0.20f32 < 0.85f32 { dur_sec * 0.20f32 } else { 0.85f32 }, 0.012f32, 0.85f32)
+    let atk_bow_dur = clamp_f32(if step_dur * 0.22f32 < 0.24f32 { step_dur * 0.22f32 } else { 0.24f32 }, 0.005f32, 0.24f32)
+    let rel_bow_dur = clamp_f32(if step_dur * 0.26f32 < 0.35f32 { step_dur * 0.26f32 } else { 0.35f32 }, 0.006f32, 0.35f32)
+    let atk_org_dur = clamp_f32(if step_dur * 0.15f32 < 0.14f32 { step_dur * 0.15f32 } else { 0.14f32 }, 0.004f32, 0.14f32)
+    let rel_org_dur = clamp_f32(if step_dur * 0.22f32 < 0.28f32 { step_dur * 0.22f32 } else { 0.28f32 }, 0.005f32, 0.28f32)
+    let sat_g = 1.0f32 + pa_drive * 1.15f32
+    let sat_inv = 1.0f32 / std.f32.tanh(sat_g * 0.92f32)
+    let sat_bias = 0.045f32 * pa_drive
+    let sat_dc = std.f32.tanh(sat_bias * sat_g) * sat_inv
+
+    for i in 0i32..n {
+        let t = i.to_f32() * inv_sr
+        let step_f = t / step_dur
+        let step_idx = clamp_i32(step_f.to_i32(), 0i32, 3i32)
+        let local_t = t - step_idx.to_f32() * step_dur
+        let local_norm = clamp_f32(local_t / step_dur, 0.0f32, 1.0f32)
+
+        // Smooth phrase fade-in / fade-out (scaled cleanly to duration)
+        let fade_in = clamp_f32(t / fade_in_dur, 0.0f32, 1.0f32)
+        let fade_out = clamp_f32((dur_sec - t) / fade_out_dur, 0.0f32, 1.0f32)
+        let master_env = fade_in * fade_out
+
+        // Delayed expressive vibrato
+        let vib_env = clamp_f32((local_t - 0.18f32) / 0.45f32, 0.0f32, 1.0f32)
+        let vib = 1.0f32 + std.f32.sin(TAU_F32 * 5.2f32 * t) * 0.0055f32 * vib_env
+
+        let su = step_idx.to_u64()
+        let f_a = root * seq_a[su] * vib
+        let f_b = root * seq_b[su] * (1.0f32 + std.f32.sin(TAU_F32 * 4.7f32 * t + 0.9f32) * 0.0045f32 * vib_env)
+        let f_c = root * seq_c[su]
+
+        ph_a += f_a * inv_sr
+        if ph_a >= 1.0f32 { ph_a -= std.f32.floor(ph_a) }
+        ph_b += f_b * inv_sr
+        if ph_b >= 1.0f32 { ph_b -= std.f32.floor(ph_b) }
+        ph_c += f_c * inv_sr
+        if ph_c >= 1.0f32 { ph_c -= std.f32.floor(ph_c) }
+        ph_hum += 120.0f32 * inv_sr
+        if ph_hum >= 1.0f32 { ph_hum -= 1.0f32 }
+
+        let note_env: f32 = 0.0f32
+        let raw_voice: f32 = 0.0f32
+        if kind == 0i32 {
+            // Bowed Cello & Viola Duet
+            let atk = clamp_f32(local_t / atk_bow_dur, 0.0f32, 1.0f32)
+            let rel = clamp_f32((step_dur - local_t) / rel_bow_dur, 0.0f32, 1.0f32)
+            note_env = atk * rel
+            let bow_p = 0.45f32 + 0.35f32 * std.f32.sin(local_norm * std.f32.PI)
+            raw_voice = (eval_bowed_helmholtz(ph_a, bow_p) * 0.56f32 + eval_bowed_helmholtz(ph_b, bow_p * 0.85f32) * 0.44f32) * note_env
+            let r1 = biquad_tick(mut body1, raw_voice)
+            let r2 = biquad_tick(mut body2, r1)
+            raw_voice = r2 * 0.72f32
+        } else if kind == 1i32 {
+            // Cathedral Pipe Organ
+            let atk = clamp_f32(local_t / atk_org_dur, 0.0f32, 1.0f32)
+            let rel = clamp_f32((step_dur - local_t) / rel_org_dur, 0.0f32, 1.0f32)
+            note_env = atk * rel
+            let breath = 0.5f32 + 0.5f32 * std.f32.sin(TAU_F32 * 0.35f32 * t)
+            raw_voice = (eval_cathedral_organ(ph_a, breath) * 0.46f32 + eval_cathedral_organ(ph_b, breath) * 0.34f32 + eval_cathedral_organ(ph_c, breath) * 0.20f32) * note_env
+        } else {
+            // Haunting Distant Hall Celesta / Carillon Bells
+            let env_lo = std.f32.exp(-local_t * 1.45f32) * clamp_f32(local_t / 0.004f32, 0.0f32, 1.0f32)
+            let env_hi = std.f32.exp(-local_t * 3.10f32)
+            note_env = env_lo
+            raw_voice = (eval_distant_bell(ph_b, env_hi) * 0.55f32 + eval_distant_bell(ph_c, env_hi) * 0.45f32) * env_lo
+        }
+
+        // Faint analog intercom tape dust + 120 Hz transformer hum + opening relay click
+        rng = pa_rng_step(rng)
+        let dust = ((rng & 0x00FFFFFFu32).to_f32() * (2.0f32 / 16777216.0f32) - 1.0f32) * 0.008f32
+        let relay = if i < 64i32 { std.f32.sin(i.to_f32() * 0.45f32) * (1.0f32 - i.to_f32() / 64.0f32) * 0.14f32 } else { 0.0f32 }
+        let hum = std.f32.sin(ph_hum * TAU_F32) * 0.006f32
+
+        let sig_l = (raw_voice * 0.96f32 + dust + hum + relay) * master_env
+        let sig_r = (raw_voice * 0.92f32 - dust * 0.7f32 + hum + relay) * master_env
+
+        // Mild asymmetric PA step-up transformer saturation
+        let sat_l = std.f32.tanh((sig_l + sat_bias) * sat_g) * sat_inv - sat_dc
+        let sat_r = std.f32.tanh((sig_r + sat_bias) * sat_g) * sat_inv - sat_dc
+
+        // 380-3400 Hz PA Horn Bandpass EQ + 1.35 kHz nasal horn resonance
+        let hl1 = biquad_tick(mut hp_l, sat_l)
+        let ll1 = biquad_tick(mut lp_l, hl1)
+        let nl1 = biquad_tick(mut horn_l, ll1)
+
+        let hr1 = biquad_tick(mut hp_r, sat_r)
+        let lr1 = biquad_tick(mut lp_r, hr1)
+        let nr1 = biquad_tick(mut horn_r, lr1)
+
+        out_l[i.to_u64()] = clamp_f32(nl1 * 0.85f32, -0.95f32, 0.95f32)
+        out_r[i.to_u64()] = clamp_f32(nr1 * 0.85f32, -0.95f32, 0.95f32)
+    }
+
+    // Add lush internal hall reverb tail directly inside Pure Blood when requested (rt60 > 0.3s)
+    if rt60_in > 0.35f32 {
+        let _processed = hadamard_fdn_process_impl(mut out_l, mut out_r, sr, clamp_f32(rt60_in, 0.5f32, 8.0f32), 0.34f32, 2600.0f32, 0.35f32)
+    }
+
+    n
+}

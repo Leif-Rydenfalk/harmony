@@ -1,0 +1,95 @@
+namespace harmony_blood_dsp
+
+@derive(Copy)
+pub struct SpatialResult {
+    pub pan: f32
+    pub lp_hz: f32
+    pub gain: f32
+    pub dist: f32
+    pub room_boost: f32
+    pub itd_sec: f32
+}
+
+/// Exact Minnaert bubble resonance frequency (Hz) with hydrostatic depth shift.
+pub fn minnaert_freq_impl(radius_mm: f32, depth_m: f32) -> f32 {
+    let r_mm = clamp_f32(radius_mm, 0.15f32, 25.0f32)
+    let d = clamp_f32(depth_m, 0.0f32, 200.0f32)
+    let r_m = r_mm * 0.001f32
+    (3.26f32 / r_m) * std.f32.sqrt(1.0f32 + 0.098f32 * d)
+}
+
+/// Inverse Minnaert equation: bubble radius (mm) for target frequency (Hz).
+pub fn minnaert_radius_mm_impl(freq_hz: f32, depth_m: f32) -> f32 {
+    let f = clamp_f32(freq_hz, 120.0f32, 22000.0f32)
+    let d = clamp_f32(depth_m, 0.0f32, 200.0f32)
+    (3260.0f32 * std.f32.sqrt(1.0f32 + 0.098f32 * d)) / f
+}
+
+/// 3D listener-relative spatial acoustics solver: binaural pan, ITD, distance rolloff,
+/// physical ISO-9613 air-absorption lowpass, and distance-coupled reverb room boost.
+pub fn spatial_3d_impl(
+    sx: f32,
+    sy: f32,
+    sz: f32,
+    lx: f32,
+    ly: f32,
+    lz: f32,
+    rx: f32,
+    ry: f32,
+    rz: f32,
+    max_dist_in: f32,
+    rolloff_in: f32,
+    near_span_in: f32,
+    max_pan_in: f32,
+    base_cut_in: f32,
+    min_cut_in: f32,
+    air_half_dist_in: f32,
+    occ_lp_in: f32,
+) -> SpatialResult {
+    let dx = sx - lx
+    let dy = sy - ly
+    let dz = sz - lz
+    let dist = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+
+    let max_dist = clamp_f32(max_dist_in, 4.0f32, 240.0f32)
+    let rolloff = clamp_f32(rolloff_in, 0.4f32, 3.0f32)
+    let near_span = clamp_f32(near_span_in, 0.5f32, 12.0f32)
+    let max_pan = clamp_f32(max_pan_in, 0.1f32, 1.0f32)
+    let base_cut = clamp_f32(base_cut_in, 1200.0f32, 18000.0f32)
+    let min_cut = clamp_f32(min_cut_in, 260.0f32, base_cut)
+    let air_half = clamp_f32(air_half_dist_in, 4.0f32, 90.0f32)
+
+    let gain = if dist >= max_dist {
+        0.0f32
+    } else {
+        std.f32.pow(clamp_f32(1.0f32 - dist / max_dist, 0.0f32, 1.0f32), rolloff)
+    }
+
+    let pan: f32 = 0.0f32
+    let r_len = std.f32.sqrt(rx * rx + ry * ry + rz * rz)
+    if r_len > 0.0001f32 && dist > 0.02f32 {
+        let side = (dx * (rx / r_len) + dy * (ry / r_len) + dz * (rz / r_len)) / dist
+        let near_scale = clamp_f32(dist / near_span, 0.0f32, 1.0f32)
+        pan = clamp_f32(side * near_scale * max_pan, -max_pan, max_pan)
+    }
+
+    let lp: f32 = clamp_f32(min_cut + (base_cut - min_cut) * std.f32.exp(-dist / air_half), min_cut, base_cut)
+    if occ_lp_in > 0.0f32 && std.f32.is_finite(occ_lp_in) {
+        let clamped_occ = clamp_f32(occ_lp_in, 220.0f32, base_cut)
+        if clamped_occ < lp {
+            lp = clamped_occ
+        }
+    }
+
+    let room_boost = clamp_f32((dist / max_dist) * 0.42f32, 0.0f32, 0.42f32)
+    let itd_sec = pan * 0.00034f32
+
+    SpatialResult {
+        pan: pan,
+        lp_hz: lp,
+        gain: gain,
+        dist: dist,
+        room_boost: room_boost,
+        itd_sec: itd_sec,
+    }
+}

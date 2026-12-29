@@ -1,0 +1,305 @@
+namespace harmony_blood_dsp
+
+@derive(Copy)
+pub struct RoomAcousticsSolution {
+    pub volume: f32
+    pub surface_area: f32
+    pub mean_free_path: f32
+    pub speed_of_sound: f32
+    pub alpha_low: f32
+    pub alpha_mid: f32
+    pub alpha_high: f32
+    pub rt60_low: f32
+    pub rt60_mid: f32
+    pub rt60_high: f32
+    pub sabine_rt60_mid: f32
+    pub critical_distance: f32
+    pub schroeder_freq_hz: f32
+    pub flutter_risk: f32
+    pub predelay_sec: f32
+    pub wet_mix: f32
+}
+
+@derive(Copy)
+pub struct OcclusionSolution {
+    pub occluded: i32
+    pub gain: f32
+    pub lowpass_hz: f32
+    pub lowpass_q: f32
+    pub low_shelf_db: f32
+    pub high_shelf_db: f32
+    pub eff_low_db: f32
+    pub eff_mid_db: f32
+    pub eff_high_db: f32
+    pub t_low: f32
+    pub t_mid: f32
+    pub t_high: f32
+    pub wet_leak: f32
+}
+
+@derive(Copy)
+pub struct EmberwildReverb {
+    pub decay: f32
+    pub wet: f32
+    pub predelay: f32
+    pub damp: f32
+}
+
+/// Exact 24-ray Emberwild Fibonacci sphere lattice direction component.
+/// axis: 0 = x, 1 = y, 2 = z.
+pub fn fibonacci_ray_impl(idx: i32, axis: i32) -> f32 {
+    let i = clamp_i32(idx, 0i32, 23i32)
+    let fi = i.to_f32()
+    let y = 1.0f32 - (fi + 0.5f32) / 12.0f32
+    let r2 = 1.0f32 - y * y
+    let r = if r2 > 0.0f32 { std.f32.sqrt(r2) } else { 0.0f32 }
+    let a = fi * 2.399963f32
+    match axis {
+        0i32 => std.f32.cos(a) * r
+        1i32 => y
+        2i32 => std.f32.sin(a) * r
+        _ => 0.0f32
+    }
+}
+
+/// Upgraded Emberwild volumetric 24-ray probe -> realistic reverb parameters.
+pub fn emberwild_reverb_params_impl(
+    enclosure_in: f32,
+    free_in: f32,
+    open_in: f32,
+    absorb_in: f32,
+    deep_in: f32,
+) -> EmberwildReverb {
+    let enclosure = clamp_f32(enclosure_in, 0.0f32, 1.0f32)
+    let free = clamp_f32(free_in, 0.5f32, 80.0f32)
+    let open = clamp_f32(open_in, 0.0f32, 1.0f32)
+    let absorb = clamp_f32(absorb_in, 0.01f32, 0.99f32)
+    let deep = clamp_f32(deep_in, 0.0f32, 1.5f32)
+
+    let size = if free > 1.0f32 { free } else { 1.0f32 }
+    let refl = 1.0f32 - absorb
+    let decay_raw = (0.18f32 + size * 0.185f32 * (0.28f32 + refl * refl * 1.72f32)) * (1.0f32 - open * 0.80f32)
+    let decay = clamp_f32(decay_raw * (1.0f32 + deep * 0.70f32), 0.15f32, 9.2f32)
+    let wet_raw = std.f32.pow(enclosure, 1.45f32) * (1.0f32 - open * 0.90f32) * (0.26f32 + refl * 0.74f32) * 0.78f32 + deep * 0.16f32
+    let wet = clamp_f32(wet_raw, 0.0f32, 0.88f32)
+    let predelay = clamp_f32(size * 2.0f32 / 343.42f32, 0.003f32, 0.11f32)
+    let damp_raw = 800.0f32 + 9200.0f32 * std.f32.pow(refl, 1.4f32) / (1.0f32 + size / 8.0f32) * (1.0f32 - deep * 0.45f32)
+    let damp = clamp_f32(damp_raw, 700.0f32, 12800.0f32)
+
+    EmberwildReverb {
+        decay: decay,
+        wet: wet,
+        predelay: predelay,
+        damp: damp,
+    }
+}
+
+/// True 3-band Eyring/Sabine RT60 + ISO-9613 air absorption + critical distance +
+/// Schroeder frequency + flutter risk + physically calibrated lush realistic wetMix.
+pub fn solve_room_acoustics_impl(
+    w_in: f32,
+    h_in: f32,
+    d_in: f32,
+    alpha_low_in: f32,
+    alpha_mid_in: f32,
+    alpha_high_in: f32,
+    scatter_in: f32,
+    open_in: f32,
+    enclosure_in: f32,
+    submerged_in: f32,
+    deep_in: f32,
+    temp_c_in: f32,
+    humidity_in: f32,
+) -> RoomAcousticsSolution {
+    let w = clamp_f32(w_in, 1.2f32, 160.0f32)
+    let h = clamp_f32(h_in, 1.6f32, 120.0f32)
+    let d = clamp_f32(d_in, 1.2f32, 160.0f32)
+    let temp_c = clamp_f32(temp_c_in, -30.0f32, 80.0f32)
+    let humidity = clamp_f32(humidity_in, 0.05f32, 1.0f32)
+    let c = 331.3f32 + 0.606f32 * temp_c
+
+    let volume = w * h * d
+    let surface_area = 2.0f32 * (w * d + h * d + w * h)
+    let safe_area = if surface_area > 0.001f32 { surface_area } else { 0.001f32 }
+    let mean_free_path = (4.0f32 * volume) / safe_area
+
+    let open = clamp_f32(open_in, 0.0f32, 1.0f32)
+    let enclosure = clamp_f32(enclosure_in, 0.0f32, 1.0f32)
+    let scatter = clamp_f32(scatter_in, 0.05f32, 0.98f32)
+    let submerged = clamp_f32(submerged_in, 0.0f32, 1.0f32)
+    let deep = clamp_f32(deep_in, 0.0f32, 1.5f32)
+
+    let esc_open = open * 0.72f32
+    let esc_enc = (1.0f32 - enclosure) * 0.85f32
+    let escape_frac = clamp_f32(if esc_open > esc_enc { esc_open } else { esc_enc }, 0.0f32, 0.96f32)
+
+    let a_lo = clamp_f32(clamp_f32(alpha_low_in, 0.008f32, 0.99f32) * (1.0f32 - escape_frac) + 0.985f32 * escape_frac, 0.012f32, 0.992f32)
+    let a_mid = clamp_f32(clamp_f32(alpha_mid_in, 0.008f32, 0.99f32) * (1.0f32 - escape_frac) + 0.990f32 * escape_frac, 0.015f32, 0.995f32)
+    let a_hi = clamp_f32(clamp_f32(alpha_high_in, 0.010f32, 0.995f32) * (1.0f32 - escape_frac) + 0.995f32 * escape_frac, 0.020f32, 0.996f32)
+
+    let dry_factor = 1.32f32 - 0.58f32 * humidity
+    let m_lo = 0.00018f32 * dry_factor
+    let m_mid = 0.00140f32 * dry_factor
+    let m_hi = 0.00920f32 * dry_factor
+
+    let denom_lo = -surface_area * std.f32.ln(1.0f32 - clamp_f32(a_lo, 0.008f32, 0.996f32)) + 4.0f32 * m_lo * volume
+    let denom_mid = -surface_area * std.f32.ln(1.0f32 - clamp_f32(a_mid, 0.008f32, 0.996f32)) + 4.0f32 * m_mid * volume
+    let denom_hi = -surface_area * std.f32.ln(1.0f32 - clamp_f32(a_hi, 0.008f32, 0.996f32)) + 4.0f32 * m_hi * volume
+
+    let safe_lo = if denom_lo > 0.08f32 { denom_lo } else { 0.08f32 }
+    let safe_mid = if denom_mid > 0.08f32 { denom_mid } else { 0.08f32 }
+    let safe_hi = if denom_hi > 0.08f32 { denom_hi } else { 0.08f32 }
+
+    let deep_mul = 1.0f32 + deep * 0.55f32
+    let open_scale = 1.0f32 - open * 0.68f32
+    let sub_hi = if submerged > 0.0f32 { 1.0f32 - 0.65f32 * submerged } else { 1.0f32 }
+
+    let rt60_lo = clamp_f32(((0.161f32 * volume) / safe_lo) * deep_mul * open_scale, 0.09f32, 12.0f32)
+    let rt60_mid = clamp_f32(((0.161f32 * volume) / safe_mid) * deep_mul * open_scale, 0.08f32, 10.5f32)
+    let rt60_hi = clamp_f32(((0.161f32 * volume) / safe_hi) * deep_mul * open_scale * sub_hi, 0.06f32, 8.5f32)
+
+    let sab_denom = surface_area * a_mid + 4.0f32 * m_mid * volume
+    let safe_sab = if sab_denom > 0.08f32 { sab_denom } else { 0.08f32 }
+    let sabine_mid = clamp_f32((0.161f32 * volume) / safe_sab, 0.08f32, 14.0f32)
+
+    let rt_safe = if rt60_mid > 0.08f32 { rt60_mid } else { 0.08f32 }
+    let critical_distance = 0.057f32 * std.f32.sqrt(volume / rt_safe)
+    let vol_safe = if volume > 1.0f32 { volume } else { 1.0f32 }
+    let schroeder_hz = 2000.0f32 * std.f32.sqrt(rt60_mid / vol_safe)
+
+    let max_wd = if w > d { w } else { d }
+    let min_wd = if w < d { w } else { d }
+    let safe_min_wd = if min_wd > 1.2f32 { min_wd } else { 1.2f32 }
+    let aspect = max_wd / safe_min_wd
+    let flutter = clamp_f32(
+        (1.0f32 - scatter) * (1.0f32 - a_mid) * (1.0f32 - a_hi) * enclosure * (1.0f32 - open) * (0.72f32 + 0.28f32 * clamp_f32((aspect - 1.0f32) / 3.0f32, 0.0f32, 1.0f32)),
+        0.0f32,
+        1.0f32
+    )
+
+    let predelay_sec = clamp_f32((mean_free_path / c) * 0.78f32, 0.004f32, 0.095f32)
+
+    // Physical lush architectural wetMix calibration (harmony-audio@0.7.0):
+    //   Glazed pool halls: ~0.62..0.78 | Brutalist concrete halls: ~0.48..0.65
+    //   Stone corridors:   ~0.40..0.55 | Plush carpet rooms:       ~0.15..0.24
+    //   Outdoor open sky:  ~0.08..0.14
+    let refl = clamp_f32(1.0f32 - a_mid, 0.02f32, 0.99f32)
+    let rt_curve = clamp_f32(0.40f32 + std.f32.sqrt(rt60_mid) * 0.21f32, 0.45f32, 0.94f32)
+    let enclosed_wet = std.f32.pow(enclosure, 1.15f32) * (0.27f32 + 0.53f32 * std.f32.pow(refl, 2.40f32)) * rt_curve
+    let open_floor = 0.09f32 + 0.03f32 * refl
+    let wet_mix = clamp_f32(
+        enclosed_wet * (1.0f32 - open * 0.86f32) + open_floor * open,
+        0.08f32,
+        0.82f32
+    )
+
+    RoomAcousticsSolution {
+        volume: volume,
+        surface_area: surface_area,
+        mean_free_path: mean_free_path,
+        speed_of_sound: c,
+        alpha_low: a_lo,
+        alpha_mid: a_mid,
+        alpha_high: a_hi,
+        rt60_low: rt60_lo,
+        rt60_mid: rt60_mid,
+        rt60_high: rt60_hi,
+        sabine_rt60_mid: sabine_mid,
+        critical_distance: critical_distance,
+        schroeder_freq_hz: schroeder_hz,
+        flutter_risk: flutter,
+        predelay_sec: predelay_sec,
+        wet_mix: wet_mix,
+    }
+}
+
+/// 3-band wall transmission loss + doorway Fresnel edge diffraction + underwater impedance occlusion.
+pub fn compute_occlusion_from_losses_impl(
+    loss_low_db_in: f32,
+    loss_mid_db_in: f32,
+    loss_high_db_in: f32,
+    wall_count: i32,
+    diffraction_in: f32,
+    submerged_in: f32,
+    distance_m_in: f32,
+) -> OcclusionSolution {
+    let diffraction = clamp_f32(diffraction_in, 0.0f32, 1.0f32)
+    let submerged = clamp_f32(submerged_in, 0.0f32, 1.0f32)
+    let dist_m = clamp_f32(distance_m_in, 0.0f32, 500.0f32)
+
+    let loss_lo: f32 = clamp_f32(loss_low_db_in, 0.0f32, 140.0f32)
+    let loss_mid: f32 = clamp_f32(loss_mid_db_in, 0.0f32, 140.0f32) + dist_m * 0.025f32
+    let loss_hi: f32 = clamp_f32(loss_high_db_in, 0.0f32, 140.0f32) + dist_m * 0.14f32
+
+    if submerged > 0.0f32 {
+        loss_lo += 1.5f32 * submerged
+        loss_mid += 12.0f32 * submerged
+        loss_hi += 34.0f32 * submerged
+    }
+
+    let t_lo: f32 = std.f32.pow(10.0f32, -clamp_f32(loss_lo, 0.0f32, 72.0f32) / 20.0f32)
+    let t_mid: f32 = std.f32.pow(10.0f32, -clamp_f32(loss_mid, 0.0f32, 72.0f32) / 20.0f32)
+    let t_hi: f32 = std.f32.pow(10.0f32, -clamp_f32(loss_hi, 0.0f32, 72.0f32) / 20.0f32)
+
+    if diffraction > 0.0f32 && wall_count > 0i32 {
+        t_lo = clamp_f32(t_lo + (1.0f32 - t_lo) * std.f32.pow(diffraction, 0.65f32), 0.0005f32, 1.0f32)
+        t_mid = clamp_f32(t_mid + (1.0f32 - t_mid) * std.f32.pow(diffraction, 1.35f32), 0.0002f32, 1.0f32)
+        t_hi = clamp_f32(t_hi + (1.0f32 - t_hi) * std.f32.pow(diffraction, 2.55f32), 0.0001f32, 1.0f32)
+    }
+
+    let eff_lo_db = -20.0f32 * std.f32.log10(clamp_f32(t_lo, 0.00001f32, 1.0f32))
+    let eff_mid_db = -20.0f32 * std.f32.log10(clamp_f32(t_mid, 0.00001f32, 1.0f32))
+    let eff_hi_db = -20.0f32 * std.f32.log10(clamp_f32(t_hi, 0.00001f32, 1.0f32))
+
+    let is_occ = wall_count > 0i32 || submerged > 0.02f32
+    let gain = clamp_f32(if is_occ { 0.45f32 * t_mid + 0.55f32 * t_lo } else { 1.0f32 }, 0.03f32, 1.0f32)
+    let gain_db = 20.0f32 * std.f32.log10(clamp_f32(gain, 0.0001f32, 1.0f32))
+    let low_shelf_db = clamp_f32((-eff_lo_db) - gain_db + submerged * 2.5f32, -6.0f32, 12.0f32)
+    let hf_drop_db = if eff_hi_db > eff_lo_db { eff_hi_db - eff_lo_db } else { 0.0f32 }
+    let sub_lp_mul = if submerged > 0.0f32 { std.f32.pow(0.28f32, submerged) } else { 1.0f32 }
+    let lowpass_hz = clamp_f32(16500.0f32 * std.f32.pow(10.0f32, -hf_drop_db / 26.0f32) * sub_lp_mul, 190.0f32, 18000.0f32)
+    let high_shelf_db = clamp_f32(-(eff_hi_db - eff_mid_db) * 0.35f32, -18.0f32, 0.0f32)
+    let wall_q_boost = if wall_count > 0i32 { 0.18f32 } else { 0.0f32 }
+    let lowpass_q = clamp_f32(0.707f32 + submerged * 0.85f32 + wall_q_boost, 0.65f32, 2.0f32)
+    let wet_leak = clamp_f32(0.22f32 + 0.60f32 * (1.0f32 - t_hi) * (0.42f32 + 0.58f32 * diffraction), 0.0f32, 0.90f32)
+
+    OcclusionSolution {
+        occluded: if is_occ { 1i32 } else { 0i32 },
+        gain: gain,
+        lowpass_hz: lowpass_hz,
+        lowpass_q: lowpass_q,
+        low_shelf_db: low_shelf_db,
+        high_shelf_db: high_shelf_db,
+        eff_low_db: eff_lo_db,
+        eff_mid_db: eff_mid_db,
+        eff_high_db: eff_hi_db,
+        t_low: t_lo,
+        t_mid: t_mid,
+        t_high: t_hi,
+        wet_leak: wet_leak,
+    }
+}
+
+/// Ceiling PA speaker / hallway intercom horn bandpass EQ magnitude (380-3400 Hz)
+/// with 1.35 kHz horn throat resonance and distance/wall HF attenuation.
+pub fn pa_horn_eq_gain_impl(freq_hz_in: f32, horn_res_hz_in: f32, distance_m_in: f32, wall_loss_hi_db_in: f32) -> f32 {
+    let f = clamp_f32(freq_hz_in, 20.0f32, 20000.0f32)
+    let f_res = clamp_f32(horn_res_hz_in, 800.0f32, 2400.0f32)
+    let dist = clamp_f32(distance_m_in, 0.0f32, 120.0f32)
+    let wall_db = clamp_f32(wall_loss_hi_db_in, 0.0f32, 72.0f32)
+
+    // 2nd-order HPF at 380 Hz
+    let hp_r = 380.0f32 / f
+    let hp_mag = 1.0f32 / std.f32.sqrt(1.0f32 + hp_r * hp_r * hp_r * hp_r)
+
+    // 2nd-order LPF at 3400 Hz (pulled lower by wall transmission loss & air distance)
+    let lp_cut = clamp_f32(3400.0f32 * std.f32.pow(10.0f32, -wall_db / 52.0f32) * std.f32.exp(-dist / 42.0f32), 420.0f32, 3400.0f32)
+    let lp_r = f / lp_cut
+    let lp_mag = 1.0f32 / std.f32.sqrt(1.0f32 + lp_r * lp_r * lp_r * lp_r)
+
+    // Nasal horn resonance bump around ~1350 Hz (+4.5 dB peak)
+    let rel = (f - f_res) / (f_res * 0.42f32)
+    let peak = 1.0f32 + 0.68f32 / (1.0f32 + rel * rel)
+
+    clamp_f32(hp_mag * lp_mag * peak, 0.0005f32, 2.2f32)
+}

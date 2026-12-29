@@ -7,6 +7,7 @@
 
 import { analyzeRaytracedProbe } from './emberwild-acoustics.js';
 import { solveRoomAcoustics, computeOcclusion } from './pbr-acoustics.js';
+import { getBloodDspSync } from './blood-dsp.js';
 
 const TAU = Math.PI * 2;
 const EXP_FLOOR = 0.0001;
@@ -174,17 +175,19 @@ export function computeSpatialFromListener(sourcePos, listenerPos, listenerRight
   if (!src || !lis) {
     return { pan: 0, lp: null, gain: 1, dist: 0, roomBoost: 0, from: [0, null] };
   }
-  const dx = src[0] - lis[0];
-  const dy = src[1] - lis[1];
-  const dz = src[2] - lis[2];
-  const dist = Math.hypot(dx, dy, dz);
   const maxDist = clamp(Number(opts.maxDist ?? 48), 4, 240);
   const rolloff = clamp(Number(opts.rolloff ?? 1.45), 0.4, 3.0);
-  const gain = dist >= maxDist ? 0 : Math.pow(clamp(1 - dist / maxDist, 0, 1), rolloff);
+  const nearSpan = clamp(Number(opts.nearSpan ?? 3.2), 0.5, 12);
+  const maxPan = clamp(Number(opts.maxPan ?? 0.9), 0.1, 1);
+  const baseCut = clamp(Number(opts.baseCut ?? 14000), 1200, 18000);
+  const minCut = clamp(Number(opts.minCut ?? 950), 260, baseCut);
+  const airHalfDist = clamp(Number(opts.airHalfDist ?? 18), 4, 90);
+  const occLp = opts.occlusionLp != null && Number.isFinite(Number(opts.occlusionLp))
+    ? clamp(Number(opts.occlusionLp), 220, baseCut)
+    : -1;
 
-  let pan = 0;
-  if (listenerRight && dist > 0.02) {
-    let rx = 0, ry = 0, rz = 0;
+  let rx = 0, ry = 0, rz = 0;
+  if (listenerRight) {
     if (Array.isArray(listenerRight)) {
       if (listenerRight.length === 2) {
         rx = Number(listenerRight[0]) || 0;
@@ -199,26 +202,53 @@ export function computeSpatialFromListener(sourcePos, listenerPos, listenerRight
       ry = Number(listenerRight.y) || 0;
       rz = Number(listenerRight.z) || 0;
     }
+  }
+
+  // Pure Blood 0.0.26 WASM 3D spatial fast-path
+  const dsp = getBloodDspSync();
+  if (dsp) {
+    const r = dsp.spatial3d(
+      src[0], src[1], src[2],
+      lis[0], lis[1], lis[2],
+      rx, ry, rz,
+      maxDist, rolloff, nearSpan, maxPan, baseCut, minCut, airHalfDist, occLp
+    );
+    if (r) {
+      return {
+        pan: r.pan,
+        lp: r.lp,
+        gain: r.gain,
+        dist: r.dist,
+        roomBoost: r.roomBoost,
+        itdSec: r.itdSec,
+        from: [r.pan, r.lp],
+        bloodWasm: true,
+      };
+    }
+  }
+
+  const dx = src[0] - lis[0];
+  const dy = src[1] - lis[1];
+  const dz = src[2] - lis[2];
+  const dist = Math.hypot(dx, dy, dz);
+  const gain = dist >= maxDist ? 0 : Math.pow(clamp(1 - dist / maxDist, 0, 1), rolloff);
+
+  let pan = 0;
+  if (listenerRight && dist > 0.02) {
     const rLen = Math.hypot(rx, ry, rz);
     if (rLen > 1e-4) {
       const horiz = Math.hypot(dx, dy, dz) || 1;
       const side = (dx * (rx / rLen) + dy * (ry / rLen) + dz * (rz / rLen)) / horiz;
-      const nearScale = Math.min(1, dist / clamp(Number(opts.nearSpan ?? 3.2), 0.5, 12));
-      const maxPan = clamp(Number(opts.maxPan ?? 0.9), 0.1, 1);
+      const nearScale = Math.min(1, dist / nearSpan);
       pan = clamp(side * nearScale * maxPan, -maxPan, maxPan);
     }
   }
 
   // Physical distance air-absorption rolloff: crisp close up (~14 kHz), warm & distant (~1.1 kHz at maxDist)
-  const baseCut = clamp(Number(opts.baseCut ?? 14000), 1200, 18000);
-  const minCut = clamp(Number(opts.minCut ?? 950), 260, baseCut);
-  const airHalfDist = clamp(Number(opts.airHalfDist ?? 18), 4, 90);
   let lp = clamp(minCut + (baseCut - minCut) * Math.exp(-dist / airHalfDist), minCut, baseCut);
-  if (opts.occlusionLp != null && Number.isFinite(Number(opts.occlusionLp))) {
-    lp = Math.min(lp, clamp(Number(opts.occlusionLp), 220, baseCut));
-  }
-  const roomBoost = clamp((dist / maxDist) * 0.35, 0, 0.35);
-  return { pan, lp, gain, dist, roomBoost, from: [pan, lp] };
+  if (occLp > 0) lp = Math.min(lp, occLp);
+  const roomBoost = clamp((dist / maxDist) * 0.42, 0, 0.42);
+  return { pan, lp, gain, dist, roomBoost, itdSec: pan * 0.00034, from: [pan, lp], bloodWasm: false };
 }
 
 // Cache noise buffers per AudioContext so multiple instances reuse memory cleanly
@@ -637,8 +667,14 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
   }
 
   let spatialAt = null; // [pan, lowpassCutoff, roomBoost?, occlusionObj?]
+  const routingStats = {
+    totalPlayed: 0,
+    reverbRoutedCount: 0,
+    minRoomSendObserved: 1.0,
+    lastRoomSend: 0,
+  };
   // makeBus supports:
-  //   - legacy roomSend (0..1): proportional split between closeBus & roomBus
+  //   - proportional roomSend (0..1): guaranteed >= 0.24 ray-traced PBR room send on ALL sounds (incl. UI/wrist/breath!)
   //   - opts { directGain, roomGain }: independent close punch + hot chamber reverb send (for loud realistic weapons!)
   function makeBus(t, vol, voice, roomSend = null, opts = null) {
     const bus = ctx.createGain();
@@ -679,26 +715,33 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
         voice.nodes.push(p);
       }
       if (Number.isFinite(Number(spatialAt[2]))) {
-        roomBoost = clamp(Number(spatialAt[2]), 0, 0.45);
+        roomBoost = clamp(Number(spatialAt[2]), 0, 0.48);
       }
     }
+    let effectiveRoomSend = 1.0;
     if (opts && (opts.directGain != null || opts.roomGain != null) && directDest) {
       const loc = ctx.createGain();
       const rm = ctx.createGain();
+      const rawRm = opts.roomGain ?? 0.72;
+      effectiveRoomSend = clamp(Math.max(0.28, rawRm * 1.18) + roomBoost, 0.28, 2.0);
       loc.gain.value = clamp(opts.directGain ?? 1.0, 0, 2.0);
-      rm.gain.value = clamp((opts.roomGain ?? 0.6) + roomBoost, 0, 2.0);
+      rm.gain.value = effectiveRoomSend;
       tail.connect(loc);
       loc.connect(closeBus);
       tail.connect(rm);
       rm.connect(roomBus);
       voice.nodes.push(loc, rm);
     } else if (roomSend == null || !directDest) {
+      effectiveRoomSend = 1.0;
       tail.connect(roomBus);
     } else {
-      const send = clamp(roomSend + roomBoost, 0, 1);
+      // Every sound in the world reflects off the room's ray-traced PBR walls (>= 0.24 send even for wrist clicks/breathing!)
+      const boosted = Math.max(0.24, roomSend * 1.24 + 0.10);
+      const send = clamp(boosted + roomBoost, 0.24, 1.0);
+      effectiveRoomSend = send;
       const loc = ctx.createGain();
       const rm = ctx.createGain();
-      loc.gain.value = 1 - send * 0.65;
+      loc.gain.value = clamp(1 - send * 0.58, 0.22, 0.92);
       rm.gain.value = send;
       tail.connect(loc);
       loc.connect(closeBus);
@@ -706,6 +749,14 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       rm.connect(roomBus);
       voice.nodes.push(loc, rm);
     }
+    routingStats.totalPlayed++;
+    if (effectiveRoomSend > 0) {
+      routingStats.reverbRoutedCount++;
+      if (effectiveRoomSend < routingStats.minRoomSendObserved) {
+        routingStats.minRoomSendObserved = effectiveRoomSend;
+      }
+    }
+    routingStats.lastRoomSend = effectiveRoomSend;
     voice.nodes.push(bus);
     return bus;
   }
@@ -2129,7 +2180,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       const sh = [0.92, 0.98, 1.05, 0.95, 1.09, 1.01][vi];
       const jt = r(0.0002, 0.0022);
       const pan = (vi & 1) ? 0.06 : -0.06;
-      const bus = makeBus(t, vol, v, 0.06);
+      const bus = makeBus(t, vol, v, 0.24);
       // 1. 2ms crisp microswitch dome snap
       playNoise(bufs.crackle, t + jt, { filter: 'bandpass', freq: jit(2850 * sh, 0.08), q: 2.2, atk: 0.001, dec: 0.009, gain: 0.36, pan }, bus, v);
       // 2. 14ms damped spring & aluminum housing thock
@@ -2144,7 +2195,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       const vi = nextRR('keyup', 4);
       const sh = [0.94, 1.0, 1.06, 0.97][vi];
       const jt = r(0.0002, 0.0018);
-      const bus = makeBus(t, vol, v, 0.05);
+      const bus = makeBus(t, vol, v, 0.24);
       playNoise(bufs.crackle, t + jt, { filter: 'bandpass', freq: jit(3200 * sh, 0.08), q: 2.5, atk: 0.001, dec: 0.007, gain: 0.22 }, bus, v);
       playModal(t + jt, [
         { f: jit(1880 * sh, 0.06), dec: 0.014, g: 0.15 },
@@ -2155,7 +2206,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
       const vi = nextRR('tick', 6);
       const sh = [0.91, 0.97, 1.04, 0.94, 1.09, 1.01][vi];
       const jt = r(0.0002, 0.0024);
-      const bus = makeBus(t, vol, v, 0.04);
+      const bus = makeBus(t, vol, v, 0.24);
       playNoise(bufs.crackle, t + jt, { filter: 'bandpass', freq: jit(2550 * sh, 0.09), q: 2.4, atk: 0.001, dec: 0.008, gain: 0.20 }, bus, v);
       playModal(t + jt, [
         { f: jit(1920 * sh, 0.07), dec: 0.010, g: 0.11 },
@@ -2475,7 +2526,7 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     },
 
     beat(t, vol, v) {
-      const bus = makeBus(t, vol, v, 0.0);
+      const bus = makeBus(t, vol, v, 0.24);
       const gap = r(0.175, 0.215);
       playTone(t, { type: 'sine', freq: jit(58, 0.05), freqEnd: 30, freqDur: 0.085, atk: 0.008, dec: 0.135, gain: 0.78 }, bus, v);
       playNoise(bufs.brown, t, { filter: 'lowpass', freq: jit(135, 0.08), freqEnd: 62, freqDur: 0.095, atk: 0.006, dec: 0.10, gain: 0.42 }, bus, v);
@@ -2885,6 +2936,13 @@ export function createGameSfx(ctx, roomDest = null, directDest = null, options =
     getActiveVoices() {
       pruneExpired(safeT(ctx.currentTime));
       return activeVoices.size;
+    },
+    getRoutingStats() {
+      return {
+        ...routingStats,
+        minRoomSendObserved: routingStats.totalPlayed > 0 ? routingStats.minRoomSendObserved : 0,
+        bloodWasmSpatial: Boolean(getBloodDspSync()),
+      };
     },
     listSounds() {
       return [...SFX_CATALOG];

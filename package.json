@@ -1,9 +1,9 @@
 {
   "name": "harmony-audio",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "license": "MIT",
-  "description": "Harmony (music.ce-net.com) — Physically Based PBR Acoustic & Reverb Simulation, 116-Feature Room/Water Ambience, Real-Time Procedural Adaptive Music, Spatial Game SFX & Foley + Rust/WASM Modular Synthesizer",
+  "description": "Harmony (music.ce-net.com) — Pure Blood 0.0.26 WASM Ray-Traced PBR Acoustics & 8-Line Hadamard FDN Reverb, 116-Feature Room/Water Ambience, Rare 3D Diegetic PA Speaker Orchestral Music, Spatial Game SFX & Foley",
   "homepage": "https://music.ce-net.com",
   "repository": {
     "type": "git",
@@ -15,6 +15,8 @@
     "web/js/game-ambience.js",
     "web/js/game-music.js",
     "web/js/emberwild-acoustics.js",
+    "web/js/blood-dsp.js",
+    "web/js/harmony-blood-dsp.wasm",
     "LICENSE",
     "README.md"
   ],
@@ -24,13 +26,16 @@
     "./game-sfx": "./web/js/game-sfx.js",
     "./game-ambience": "./web/js/game-ambience.js",
     "./game-music": "./web/js/game-music.js",
-    "./acoustics": "./web/js/emberwild-acoustics.js"
+    "./acoustics": "./web/js/emberwild-acoustics.js",
+    "./blood-dsp": "./web/js/blood-dsp.js",
+    "./harmony-blood-dsp.wasm": "./web/js/harmony-blood-dsp.wasm"
   },
   "scripts": {
+    "build:blood-wasm": "cd blood-dsp && blood build . --release --opt 3 --lto full --target wasm32-unknown-unknown --emit cdylib -o ../web/js/harmony-blood-dsp.wasm",
     "build:wasm": "cd crates/aetherplant-dsp && cargo build --release --target wasm32-unknown-unknown && mkdir -p ../../web/pkg && cp target/wasm32-unknown-unknown/release/aetherplant_bg.wasm ../../web/pkg/aetherplant_bg.wasm",
     "render:orchestra": "node scripts/render-orchestra.mjs",
     "dev": "node server.mjs",
-    "test": "node --test test/aetherplant.test.mjs test/game-sfx.test.mjs test/game-music.test.mjs test/sfx-spectral.test.mjs test/pbr-acoustics.test.mjs",
-    "test:sfx": "node --test test/game-sfx.test.mjs test/game-music.test.mjs test/sfx-spectral.test.mjs test/pbr-acoustics.test.mjs"
+    "test": "node --test test/aetherplant.test.mjs test/game-sfx.test.mjs test/game-music.test.mjs test/sfx-spectral.test.mjs test/pbr-acoustics.test.mjs test/blood-dsp-harmony-070.test.mjs",
+    "test:sfx": "node --test test/game-sfx.test.mjs test/game-music.test.mjs test/sfx-spectral.test.mjs test/pbr-acoustics.test.mjs test/blood-dsp-harmony-070.test.mjs"
   }
 }

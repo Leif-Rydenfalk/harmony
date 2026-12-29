@@ -1,0 +1,159 @@
+namespace harmony_blood_dsp
+
+pub const ABI_VERSION: u32 = 0x00070000u32
+pub const SPEED_OF_SOUND_20C: f32 = 343.42f32
+pub const MATERIAL_COUNT: i32 = 28i32
+
+@derive(Copy)
+pub struct AcousticMaterial {
+    pub alpha_low: f32
+    pub alpha_mid: f32
+    pub alpha_high: f32
+    pub scatter: f32
+    pub tl_low: f32
+    pub tl_mid: f32
+    pub tl_high: f32
+    pub hf_cut_hz: f32
+    pub brightness: f32
+    pub metal_ring: f32
+}
+
+pub fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if !std.f32.is_finite(v) {
+        return lo
+    }
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    v
+}
+
+pub fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    v
+}
+
+pub fn mat_broadband_alpha(m: AcousticMaterial) -> f32 {
+    m.alpha_low * 0.25f32 + m.alpha_mid * 0.45f32 + m.alpha_high * 0.30f32
+}
+
+pub fn material_by_index(idx: i32) -> AcousticMaterial {
+    match idx {
+        0i32 => AcousticMaterial { alpha_low: 0.020f32, alpha_mid: 0.025f32, alpha_high: 0.035f32, scatter: 0.10f32, tl_low: 20.0f32, tl_mid: 56.0f32, tl_high: 112.0f32, hf_cut_hz: 10800.0f32, brightness: 0.97f32, metal_ring: 0.10f32 }
+        1i32 => AcousticMaterial { alpha_low: 0.015f32, alpha_mid: 0.020f32, alpha_high: 0.028f32, scatter: 0.07f32, tl_low: 20.0f32, tl_mid: 58.0f32, tl_high: 116.0f32, hf_cut_hz: 11600.0f32, brightness: 1.00f32, metal_ring: 0.12f32 }
+        2i32 => AcousticMaterial { alpha_low: 0.010f32, alpha_mid: 0.015f32, alpha_high: 0.025f32, scatter: 0.16f32, tl_low: 10.0f32, tl_mid: 34.0f32, tl_high: 88.0f32, hf_cut_hz: 11000.0f32, brightness: 0.98f32, metal_ring: 0.04f32 }
+        3i32 => AcousticMaterial { alpha_low: 0.030f32, alpha_mid: 0.055f32, alpha_high: 0.090f32, scatter: 0.28f32, tl_low: 18.0f32, tl_mid: 58.0f32, tl_high: 118.0f32, hf_cut_hz: 6800.0f32, brightness: 0.76f32, metal_ring: 0.04f32 }
+        4i32 => AcousticMaterial { alpha_low: 0.022f32, alpha_mid: 0.040f32, alpha_high: 0.062f32, scatter: 0.22f32, tl_low: 19.0f32, tl_mid: 60.0f32, tl_high: 120.0f32, hf_cut_hz: 8200.0f32, brightness: 0.85f32, metal_ring: 0.06f32 }
+        5i32 => AcousticMaterial { alpha_low: 0.035f32, alpha_mid: 0.065f32, alpha_high: 0.110f32, scatter: 0.36f32, tl_low: 20.0f32, tl_mid: 62.0f32, tl_high: 122.0f32, hf_cut_hz: 6100.0f32, brightness: 0.70f32, metal_ring: 0.03f32 }
+        6i32 => AcousticMaterial { alpha_low: 0.050f32, alpha_mid: 0.095f32, alpha_high: 0.160f32, scatter: 0.62f32, tl_low: 24.0f32, tl_mid: 68.0f32, tl_high: 130.0f32, hf_cut_hz: 4800.0f32, brightness: 0.58f32, metal_ring: 0.01f32 }
+        7i32 => AcousticMaterial { alpha_low: 0.015f32, alpha_mid: 0.020f32, alpha_high: 0.030f32, scatter: 0.09f32, tl_low: 22.0f32, tl_mid: 64.0f32, tl_high: 126.0f32, hf_cut_hz: 11400.0f32, brightness: 0.98f32, metal_ring: 0.11f32 }
+        8i32 => AcousticMaterial { alpha_low: 0.020f32, alpha_mid: 0.030f32, alpha_high: 0.040f32, scatter: 0.11f32, tl_low: 22.0f32, tl_mid: 62.0f32, tl_high: 124.0f32, hf_cut_hz: 9800.0f32, brightness: 0.93f32, metal_ring: 0.16f32 }
+        9i32 => AcousticMaterial { alpha_low: 0.018f32, alpha_mid: 0.022f32, alpha_high: 0.032f32, scatter: 0.18f32, tl_low: 20.0f32, tl_mid: 58.0f32, tl_high: 118.0f32, hf_cut_hz: 12200.0f32, brightness: 1.00f32, metal_ring: 0.32f32 }
+        10i32 => AcousticMaterial { alpha_low: 0.040f32, alpha_mid: 0.085f32, alpha_high: 0.150f32, scatter: 0.46f32, tl_low: 17.0f32, tl_mid: 52.0f32, tl_high: 104.0f32, hf_cut_hz: 5100.0f32, brightness: 0.61f32, metal_ring: 0.00f32 }
+        11i32 => AcousticMaterial { alpha_low: 0.180f32, alpha_mid: 0.070f32, alpha_high: 0.055f32, scatter: 0.16f32, tl_low: 12.0f32, tl_mid: 34.0f32, tl_high: 66.0f32, hf_cut_hz: 7400.0f32, brightness: 0.78f32, metal_ring: 0.00f32 }
+        12i32 => AcousticMaterial { alpha_low: 0.060f32, alpha_mid: 0.040f32, alpha_high: 0.035f32, scatter: 0.16f32, tl_low: 24.0f32, tl_mid: 68.0f32, tl_high: 132.0f32, hf_cut_hz: 9400.0f32, brightness: 0.91f32, metal_ring: 0.62f32 }
+        13i32 => AcousticMaterial { alpha_low: 0.140f32, alpha_mid: 0.065f32, alpha_high: 0.045f32, scatter: 0.20f32, tl_low: 10.0f32, tl_mid: 28.0f32, tl_high: 56.0f32, hf_cut_hz: 8800.0f32, brightness: 0.86f32, metal_ring: 0.70f32 }
+        14i32 => AcousticMaterial { alpha_low: 0.220f32, alpha_mid: 0.180f32, alpha_high: 0.120f32, scatter: 0.54f32, tl_low: 4.0f32, tl_mid: 10.0f32, tl_high: 18.0f32, hf_cut_hz: 8200.0f32, brightness: 0.80f32, metal_ring: 0.56f32 }
+        15i32 => AcousticMaterial { alpha_low: 0.050f32, alpha_mid: 0.035f32, alpha_high: 0.030f32, scatter: 0.14f32, tl_low: 18.0f32, tl_mid: 48.0f32, tl_high: 96.0f32, hf_cut_hz: 10400.0f32, brightness: 0.94f32, metal_ring: 0.76f32 }
+        16i32 => AcousticMaterial { alpha_low: 0.120f32, alpha_mid: 0.090f32, alpha_high: 0.075f32, scatter: 0.24f32, tl_low: 9.0f32, tl_mid: 24.0f32, tl_high: 52.0f32, hf_cut_hz: 7600.0f32, brightness: 0.80f32, metal_ring: 0.18f32 }
+        17i32 => AcousticMaterial { alpha_low: 0.240f32, alpha_mid: 0.060f32, alpha_high: 0.035f32, scatter: 0.06f32, tl_low: 14.0f32, tl_mid: 38.0f32, tl_high: 78.0f32, hf_cut_hz: 10900.0f32, brightness: 0.95f32, metal_ring: 0.22f32 }
+        18i32 => AcousticMaterial { alpha_low: 0.018f32, alpha_mid: 0.025f32, alpha_high: 0.035f32, scatter: 0.14f32, tl_low: 16.0f32, tl_mid: 44.0f32, tl_high: 92.0f32, hf_cut_hz: 11200.0f32, brightness: 0.97f32, metal_ring: 0.20f32 }
+        19i32 => AcousticMaterial { alpha_low: 0.350f32, alpha_mid: 0.720f32, alpha_high: 0.920f32, scatter: 0.88f32, tl_low: 8.0f32, tl_mid: 24.0f32, tl_high: 64.0f32, hf_cut_hz: 1150.0f32, brightness: 0.12f32, metal_ring: 0.00f32 }
+        20i32 => AcousticMaterial { alpha_low: 0.150f32, alpha_mid: 0.120f32, alpha_high: 0.160f32, scatter: 0.48f32, tl_low: 14.0f32, tl_mid: 36.0f32, tl_high: 72.0f32, hf_cut_hz: 4200.0f32, brightness: 0.54f32, metal_ring: 0.00f32 }
+        21i32 => AcousticMaterial { alpha_low: 0.260f32, alpha_mid: 0.180f32, alpha_high: 0.220f32, scatter: 0.52f32, tl_low: 10.0f32, tl_mid: 28.0f32, tl_high: 58.0f32, hf_cut_hz: 3400.0f32, brightness: 0.44f32, metal_ring: 0.00f32 }
+        22i32 => AcousticMaterial { alpha_low: 0.220f32, alpha_mid: 0.620f32, alpha_high: 0.860f32, scatter: 0.86f32, tl_low: 8.0f32, tl_mid: 22.0f32, tl_high: 58.0f32, hf_cut_hz: 1280.0f32, brightness: 0.15f32, metal_ring: 0.00f32 }
+        23i32 => AcousticMaterial { alpha_low: 0.420f32, alpha_mid: 0.860f32, alpha_high: 0.960f32, scatter: 0.92f32, tl_low: 10.0f32, tl_mid: 30.0f32, tl_high: 72.0f32, hf_cut_hz: 960.0f32, brightness: 0.08f32, metal_ring: 0.00f32 }
+        24i32 => AcousticMaterial { alpha_low: 0.240f32, alpha_mid: 0.560f32, alpha_high: 0.780f32, scatter: 0.88f32, tl_low: 5.0f32, tl_mid: 14.0f32, tl_high: 32.0f32, hf_cut_hz: 1850.0f32, brightness: 0.24f32, metal_ring: 0.00f32 }
+        25i32 => AcousticMaterial { alpha_low: 0.280f32, alpha_mid: 0.580f32, alpha_high: 0.760f32, scatter: 0.80f32, tl_low: 16.0f32, tl_mid: 46.0f32, tl_high: 96.0f32, hf_cut_hz: 1950.0f32, brightness: 0.24f32, metal_ring: 0.00f32 }
+        26i32 => AcousticMaterial { alpha_low: 0.200f32, alpha_mid: 0.480f32, alpha_high: 0.700f32, scatter: 0.84f32, tl_low: 14.0f32, tl_mid: 42.0f32, tl_high: 88.0f32, hf_cut_hz: 2400.0f32, brightness: 0.30f32, metal_ring: 0.00f32 }
+        27i32 => AcousticMaterial { alpha_low: 0.060f32, alpha_mid: 0.140f32, alpha_high: 0.240f32, scatter: 0.70f32, tl_low: 22.0f32, tl_mid: 64.0f32, tl_high: 125.0f32, hf_cut_hz: 4100.0f32, brightness: 0.48f32, metal_ring: 0.02f32 }
+        _ => AcousticMaterial { alpha_low: 0.035f32, alpha_mid: 0.065f32, alpha_high: 0.110f32, scatter: 0.36f32, tl_low: 20.0f32, tl_mid: 62.0f32, tl_high: 122.0f32, hf_cut_hz: 6100.0f32, brightness: 0.70f32, metal_ring: 0.03f32 }
+    }
+}
+
+pub fn dungeon_mat_index_impl(dungeon_id: i32) -> i32 {
+    match dungeon_id {
+        1i32 => 3i32
+        2i32 => 0i32
+        3i32 => 12i32
+        4i32 => 5i32
+        5i32 => 4i32
+        6i32 => 13i32
+        7i32 => 2i32
+        8i32 => 22i32
+        9i32 => 20i32
+        10i32 => 18i32
+        11i32 => 17i32
+        12i32 => 6i32
+        13i32 => 16i32
+        14i32 => 27i32
+        15i32 => 7i32
+        16i32 => 1i32
+        17i32 => 0i32
+        18i32 => 21i32
+        19i32 => 10i32
+        20i32 => 9i32
+        21i32 => 14i32
+        22i32 => 15i32
+        23i32 => 8i32
+        24i32 => 12i32
+        25i32 => 8i32
+        26i32 => 11i32
+        27i32 => 19i32
+        28i32 => 3i32
+        29i32 => 3i32
+        30i32 => 4i32
+        31i32 => 3i32
+        32i32 => 22i32
+        33i32 => 24i32
+        34i32 => 25i32
+        35i32 => 0i32
+        36i32 => 8i32
+        37i32 => 22i32
+        38i32 => 22i32
+        39i32 => 23i32
+        40i32 => 5i32
+        41i32 => 0i32
+        42i32 => 1i32
+        43i32 => 24i32
+        44i32 => 6i32
+        45i32 => 10i32
+        46i32 => 12i32
+        47i32 => 1i32
+        48i32 => 4i32
+        49i32 => 8i32
+        50i32 => 7i32
+        51i32 => 26i32
+        52i32 => 27i32
+        53i32 => 16i32
+        54i32 => 17i32
+        55i32 => 9i32
+        _ => 5i32
+    }
+}
+
+pub fn material_prop_impl(mat_idx: i32, prop_idx: i32) -> f32 {
+    let m = material_by_index(mat_idx)
+    match prop_idx {
+        0i32 => m.alpha_low
+        1i32 => m.alpha_mid
+        2i32 => m.alpha_high
+        3i32 => m.scatter
+        4i32 => m.tl_low
+        5i32 => m.tl_mid
+        6i32 => m.tl_high
+        7i32 => m.hf_cut_hz
+        8i32 => m.brightness
+        9i32 => m.metal_ring
+        10i32 => mat_broadband_alpha(m)
+        _ => 0.0f32
+    }
+}

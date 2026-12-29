@@ -1,0 +1,651 @@
+namespace harmony_blood_dsp
+
+pub const TAU_F32: f32 = 6.28318530718f32
+
+@derive(Copy)
+pub struct ProbeSummary {
+    pub room_size: f32
+    pub absorb: f32
+    pub enclosure: f32
+    pub open: f32
+    pub hf_cut_hz: f32
+    pub metal_ring: f32
+    pub brightness: f32
+    pub tap_count: i32
+}
+
+/// Analyze up to 64 ray-traced wall hits `[dist, absorb, dx, dy, dz, mat_idx_or_neg]`
+/// into room material summary + up to 8 stereo early-reflection taps `[dt, pan, gain, hf_cut, metal, dist, alpha]`.
+pub fn analyze_probe_walls_impl(
+    walls: Vec<f32>,
+    wall_count: i32,
+    right_x: f32,
+    right_z: f32,
+    enclosure_in: f32,
+    free_in: f32,
+    open_in: f32,
+    fallback_absorb_in: f32,
+    mut out_taps: Vec<f32>,
+) -> ProbeSummary {
+    let r_len = std.f32.sqrt(right_x * right_x + right_z * right_z)
+    let nx = if r_len > 0.0001f32 { right_x / r_len } else { 1.0f32 }
+    let nz = if r_len > 0.0001f32 { right_z / r_len } else { 0.0f32 }
+
+    let room_size = clamp_f32(free_in * 1.9f32, 3.0f32, 90.0f32)
+    let absorb = clamp_f32(fallback_absorb_in, 0.02f32, 0.95f32)
+    let enclosure = clamp_f32(enclosure_in, 0.0f32, 1.0f32)
+    let open = clamp_f32(open_in, 0.0f32, 1.0f32)
+
+    let count = clamp_i32(wall_count, 0i32, 64i32)
+    let valid_count: i32 = 0i32
+    for i in 0i32..count {
+        let base = (i * 6i32).to_u64()
+        if base + 5u64 < walls.len() {
+            if walls[base] >= 0.65f32 {
+                valid_count += 1i32
+            }
+        }
+    }
+
+    let max_taps: i32 = 8i32
+    let step = if valid_count > max_taps { valid_count / max_taps } else { 1i32 }
+    let cut_sum: f32 = 0.0f32
+    let metal_sum: f32 = 0.0f32
+    let bright_sum: f32 = 0.0f32
+    let mat_count: i32 = 0i32
+    let seen: i32 = 0i32
+    let taps_written: i32 = 0i32
+
+    for i in 0i32..count {
+        let base = (i * 6i32).to_u64()
+        if base + 5u64 >= walls.len() {
+            break
+        }
+        let d = walls[base]
+        if d < 0.65f32 {
+            continue
+        }
+        let raw_abs = walls[base + 1u64]
+        let dx = walls[base + 2u64]
+        let dz = walls[base + 4u64]
+        let mat_raw = walls[base + 5u64]
+
+        let alpha: f32 = clamp_f32(if raw_abs >= 0.0f32 { raw_abs } else { absorb }, 0.02f32, 0.95f32)
+        let hf_cut: f32 = clamp_f32(1100.0f32 + 9600.0f32 * std.f32.pow(1.0f32 - alpha, 1.45f32), 1000.0f32, 11500.0f32)
+        let metal: f32 = 0.0f32
+        let bright: f32 = 1.0f32 - alpha
+
+        if mat_raw >= 0.0f32 {
+            let m = material_by_index(mat_raw.to_i32())
+            // Specular wall early reflections are governed predominantly by mid+high absorption
+            alpha = clamp_f32(m.alpha_low * 0.10f32 + m.alpha_mid * 0.48f32 + m.alpha_high * 0.42f32, 0.02f32, 0.96f32)
+            hf_cut = m.hf_cut_hz
+            metal = m.metal_ring
+            bright = m.brightness
+        }
+
+        cut_sum += hf_cut
+        metal_sum += metal
+        bright_sum += bright
+        mat_count += 1i32
+
+        if (seen % step == 0i32) && taps_written < max_taps {
+            let dt = (2.0f32 * d) / 343.42f32 + 0.0008f32 * taps_written.to_f32()
+            if dt <= 0.26f32 {
+                let pan = clamp_f32((dx * nx + dz * nz) * 0.92f32, -0.92f32, 0.92f32)
+                let gain = ((1.0f32 - alpha) * enclosure * (1.0f32 - 0.62f32 * open)) / (1.0f32 + d / 7.2f32)
+                let tap_cut = clamp_f32(hf_cut * std.f32.exp(-d / 28.0f32), 850.0f32, 12800.0f32)
+                let ob = (taps_written * 7i32).to_u64()
+                if ob + 6u64 < out_taps.len() {
+                    out_taps[ob] = dt
+                    out_taps[ob + 1u64] = pan
+                    out_taps[ob + 2u64] = gain
+                    out_taps[ob + 3u64] = tap_cut
+                    out_taps[ob + 4u64] = metal
+                    out_taps[ob + 5u64] = d
+                    out_taps[ob + 6u64] = alpha
+                    taps_written += 1i32
+                }
+            }
+        }
+        seen += 1i32
+    }
+
+    let final_cut = if mat_count > 0i32 {
+        cut_sum / mat_count.to_f32()
+    } else {
+        clamp_f32(1200.0f32 + 9200.0f32 * std.f32.pow(1.0f32 - absorb, 1.4f32), 1000.0f32, 12000.0f32)
+    }
+    let final_metal = if mat_count > 0i32 { metal_sum / mat_count.to_f32() } else { 0.0f32 }
+    let final_bright = if mat_count > 0i32 { bright_sum / mat_count.to_f32() } else { 1.0f32 - absorb }
+
+    ProbeSummary {
+        room_size: room_size,
+        absorb: absorb,
+        enclosure: enclosure,
+        open: open,
+        hf_cut_hz: final_cut,
+        metal_ring: final_metal,
+        brightness: final_bright,
+        tap_count: taps_written,
+    }
+}
+
+/// Pure Blood 0.0.26 port & upgrade of Harmony's 8-Line Orthogonal Fast Walsh-Hadamard FDN
+/// Long Hall Reverb (3-stage input Schroeder Allpass diffuser -> 8 mutually prime modulated
+/// delay lines -> 8x8 orthogonal Hadamard mixing matrix -> 1-pole frequency damping).
+pub fn hadamard_fdn_process_impl(
+    mut left: Vec<f32>,
+    mut right: Vec<f32>,
+    sr_in: f32,
+    rt60_in: f32,
+    wet_in: f32,
+    damp_hz_in: f32,
+    mod_depth_in: f32,
+) -> i32 {
+    let n_u64 = if left.len() < right.len() { left.len() } else { right.len() }
+    let n = clamp_i32(n_u64.to_i32(), 0i32, 524288i32)
+    if n <= 0i32 {
+        return 0i32
+    }
+
+    let sr = clamp_f32(sr_in, 8000.0f32, 96000.0f32)
+    let rt60 = clamp_f32(rt60_in, 0.25f32, 18.0f32)
+    let wet = clamp_f32(wet_in, 0.0f32, 1.0f32)
+    let mod_depth = clamp_f32(mod_depth_in, 0.0f32, 1.5f32)
+    let damp_hz = clamp_f32(damp_hz_in, 500.0f32, sr * 0.44f32)
+    let dry = clamp_f32(1.0f32 - wet * 0.80f32, 0.14f32, 1.0f32)
+    let inv_sr = 1.0f32 / sr
+
+    // 3-stage Schroeder input allpass diffuser (silky diffusion before FDN tank)
+    let ap0_n = clamp_i32((7.3f32 * sr / 1000.0f32).to_i32(), 16i32, 1024i32)
+    let ap1_n = clamp_i32((12.7f32 * sr / 1000.0f32).to_i32(), 24i32, 1536i32)
+    let ap2_n = clamp_i32((19.1f32 * sr / 1000.0f32).to_i32(), 32i32, 2048i32)
+    let ap_l0 = Vec.filled<f32>(ap0_n.to_u64(), 0.0f32)
+    let ap_l1 = Vec.filled<f32>(ap1_n.to_u64(), 0.0f32)
+    let ap_l2 = Vec.filled<f32>(ap2_n.to_u64(), 0.0f32)
+    let ap_r0 = Vec.filled<f32>(ap0_n.to_u64(), 0.0f32)
+    let ap_r1 = Vec.filled<f32>(ap1_n.to_u64(), 0.0f32)
+    let ap_r2 = Vec.filled<f32>(ap2_n.to_u64(), 0.0f32)
+    let api0: i32 = 0i32
+    let api1: i32 = 0i32
+    let api2: i32 = 0i32
+
+    // 8 mutually prime Long Hall FDN delay lines (37.3ms .. 119.3ms)
+    let base_ms: [f32; 8] = [37.3f32, 46.1f32, 55.7f32, 67.3f32, 79.7f32, 91.9f32, 105.1f32, 119.3f32]
+    let line_lens: [i32; 8] = [0i32; 8]
+    let line_offs: [i32; 8] = [0i32; 8]
+    let gains: [f32; 8] = [0.0f32; 8]
+    let total_tank: i32 = 0i32
+
+    for k in 0i32..8i32 {
+        let ku = k.to_u64()
+        let ms = base_ms[ku]
+        let len_k = clamp_i32((ms * sr / 1000.0f32).to_i32() + 48i32, 64i32, 16384i32)
+        line_lens[ku] = len_k
+        line_offs[ku] = total_tank
+        total_tank += len_k
+        let dt = ms * 0.001f32
+        gains[ku] = clamp_f32(std.f32.pow(10.0f32, -3.0f32 * dt / rt60), 0.1f32, 0.995f32)
+    }
+
+    // Single flat contiguous FDN tank buffer (zero per-line heap indirection!)
+    let tank = Vec.filled<f32>(total_tank.to_u64(), 0.0f32)
+    let wr_idx: [i32; 8] = [0i32; 8]
+    let lp_st: [f32; 8] = [0.0f32; 8]
+    let damp_a = clamp_f32(1.0f32 - std.f32.exp(-TAU_F32 * damp_hz * inv_sr), 0.02f32, 0.98f32)
+    let had_norm: f32 = 0.35355339f32
+
+    let peak: f32 = 0.0f32
+    for i in 0i32..n {
+        let iu = i.to_u64()
+        let in_l = left[iu]
+        let in_r = right[iu]
+        let t = i.to_f32() * inv_sr
+
+        // 3-stage Schroeder input allpass diffusion
+        let dl: f32 = in_l * 0.72f32
+        let dr: f32 = in_r * 0.72f32
+
+        let b_l0 = ap_l0[api0.to_u64()]
+        let v_l0 = dl - 0.65f32 * b_l0
+        ap_l0[api0.to_u64()] = v_l0
+        dl = b_l0 + 0.65f32 * v_l0
+        let b_r0 = ap_r0[api0.to_u64()]
+        let v_r0 = dr - 0.65f32 * b_r0
+        ap_r0[api0.to_u64()] = v_r0
+        dr = b_r0 + 0.65f32 * v_r0
+        api0 += 1i32
+        if api0 >= ap0_n { api0 = 0i32 }
+
+        let b_l1 = ap_l1[api1.to_u64()]
+        let v_l1 = dl - 0.65f32 * b_l1
+        ap_l1[api1.to_u64()] = v_l1
+        dl = b_l1 + 0.65f32 * v_l1
+        let b_r1 = ap_r1[api1.to_u64()]
+        let v_r1 = dr - 0.65f32 * b_r1
+        ap_r1[api1.to_u64()] = v_r1
+        dr = b_r1 + 0.65f32 * v_r1
+        api1 += 1i32
+        if api1 >= ap1_n { api1 = 0i32 }
+
+        let b_l2 = ap_l2[api2.to_u64()]
+        let v_l2 = dl - 0.65f32 * b_l2
+        ap_l2[api2.to_u64()] = v_l2
+        dl = b_l2 + 0.65f32 * v_l2
+        let b_r2 = ap_r2[api2.to_u64()]
+        let v_r2 = dr - 0.65f32 * b_r2
+        ap_r2[api2.to_u64()] = v_r2
+        dr = b_r2 + 0.65f32 * v_r2
+        api2 += 1i32
+        if api2 >= ap2_n { api2 = 0i32 }
+
+        // Read 8 modulated delay lines with linear interpolation + 1-pole damping
+        let x: [f32; 8] = [0.0f32; 8]
+        for k in 0i32..8i32 {
+            let ku = k.to_u64()
+            let len_k = line_lens[ku]
+            let off_k = line_offs[ku]
+            let lfo = std.f32.sin(TAU_F32 * (0.20f32 + k.to_f32() * 0.075f32) * t + k.to_f32() * 1.1f32) * mod_depth * 7.5f32
+            let d_samp = (base_ms[ku] * sr / 1000.0f32) + lfo
+            let len_f = len_k.to_f32()
+            let r_pos: f32 = wr_idx[ku].to_f32() - d_samp
+            while r_pos < 0.0f32 { r_pos += len_f }
+            while r_pos >= len_f { r_pos -= len_f }
+            let i0 = clamp_i32(r_pos.to_i32(), 0i32, len_k - 1i32)
+            let i1 = if i0 + 1i32 < len_k { i0 + 1i32 } else { 0i32 }
+            let frac = clamp_f32(r_pos - i0.to_f32(), 0.0f32, 1.0f32)
+            let raw = tank[(off_k + i0).to_u64()] * (1.0f32 - frac) + tank[(off_k + i1).to_u64()] * frac
+            lp_st[ku] += damp_a * (raw - lp_st[ku])
+            x[ku] = lp_st[ku] * gains[ku]
+        }
+
+        // Exact orthogonal 8x8 Fast Walsh-Hadamard mixing matrix
+        let a0 = x[0u64] + x[1u64]
+        let a1 = x[0u64] - x[1u64]
+        let a2 = x[2u64] + x[3u64]
+        let a3 = x[2u64] - x[3u64]
+        let a4 = x[4u64] + x[5u64]
+        let a5 = x[4u64] - x[5u64]
+        let a6 = x[6u64] + x[7u64]
+        let a7 = x[6u64] - x[7u64]
+
+        let b0 = a0 + a2
+        let b1 = a1 + a3
+        let b2 = a0 - a2
+        let b3 = a1 - a3
+        let b4 = a4 + a6
+        let b5 = a5 + a7
+        let b6 = a4 - a6
+        let b7 = a5 - a7
+
+        let m: [f32; 8] = [
+            (b0 + b4) * had_norm, (b1 + b5) * had_norm, (b2 + b6) * had_norm, (b3 + b7) * had_norm,
+            (b0 - b4) * had_norm, (b1 - b5) * had_norm, (b2 - b6) * had_norm, (b3 - b7) * had_norm,
+        ]
+
+        for k in 0i32..8i32 {
+            let ku = k.to_u64()
+            let inj = (if (k & 1i32) == 0i32 { dl } else { dr }) * 0.30f32
+            let w_pos = line_offs[ku] + wr_idx[ku]
+            tank[w_pos.to_u64()] = clamp_f32(m[ku] + inj, -3.0f32, 3.0f32)
+            let nw = wr_idx[ku] + 1i32
+            wr_idx[ku] = if nw < line_lens[ku] { nw } else { 0i32 }
+        }
+
+        let hall_l = (x[0u64] + x[2u64] - x[4u64] + x[6u64]) * 0.58f32
+        let hall_r = (x[1u64] - x[3u64] + x[5u64] + x[7u64]) * 0.58f32
+        let out_l = in_l * dry + hall_l * wet * 1.15f32
+        let out_r = in_r * dry + hall_r * wet * 1.15f32
+        left[iu] = out_l
+        right[iu] = out_r
+
+        let al = std.f32.abs(out_l)
+        let ar = std.f32.abs(out_r)
+        if al > peak { peak = al }
+        if ar > peak { peak = ar }
+    }
+
+    if peak > 0.92f32 {
+        let s = 0.92f32 / peak
+        for i in 0i32..n {
+            let iu = i.to_u64()
+            left[iu] = left[iu] * s
+            right[iu] = right[iu] * s
+        }
+    }
+
+    n
+}
+
+@overflow(wrap)
+priv fn xorshift32(s: u32) -> u32 {
+    let x: u32 = if s == 0u32 { 0x50425236u32 } else { s }
+    x = x ^ (x << 13u32)
+    x = x ^ (x >> 17u32)
+    x = x ^ (x << 5u32)
+    x
+}
+
+priv fn rng_f32(s: u32) -> f32 {
+    (s & 0x00FFFFFFu32).to_f32() * (1.0f32 / 16777216.0f32)
+}
+
+/// Full Stereo PBR Ray-Traced Convolution Impulse Response Synthesizer in Pure Blood 0.0.26.
+/// Combines:
+///   - 3-band Eyring velvet-noise late diffuse cloud + 4-stage Schroeder allpass silk diffusion
+///   - Axial room eigenmode body resonators + specular flutter + metallic sheen
+///   - Crisp stereo image-source early reflection taps with ITD & equal-power pan
+///   - Physical DRR early/late normalization, 24 Hz DC block & smooth 28 ms tail fade-out.
+///
+/// params layout (16 floats):
+///   [0] sample_rate  [1] rt60_low    [2] rt60_mid    [3] rt60_high
+///   [4] alpha_mid    [5] alpha_high  [6] scatter     [7] enclosure
+///   [8] open         [9] predelay    [10] mean_free  [11] min_dim
+///   [12] speed_c     [13] flutter    [14] metal_ring [15] wet_mix
+/// taps layout (stride 8): [delay_sec, itd_sec, pan, gain, refl_lo, refl_mid, refl_hi, metal]
+/// modes layout (stride 3): [freq_hz, bandwidth_hz, weight]
+pub fn synth_pbr_ir_impl(
+    params: Vec<f32>,
+    taps: Vec<f32>,
+    tap_count: i32,
+    modes: Vec<f32>,
+    mode_count: i32,
+    mut out_l: Vec<f32>,
+    mut out_r: Vec<f32>,
+    n_samples: i32,
+    seed: u32,
+) -> i32 {
+    let n = clamp_i32(n_samples, 256i32, 384000i32)
+    if params.len() < 16u64 || out_l.len() < n.to_u64() || out_r.len() < n.to_u64() {
+        return -1i32
+    }
+
+    let sr = clamp_f32(params[0u64], 12000.0f32, 96000.0f32)
+    let rt60_lo = clamp_f32(params[1u64], 0.08f32, 12.0f32)
+    let rt60_mid = clamp_f32(params[2u64], 0.08f32, 10.5f32)
+    let rt60_hi = clamp_f32(params[3u64], 0.06f32, 8.5f32)
+    let alpha_mid = clamp_f32(params[4u64], 0.01f32, 0.99f32)
+    let alpha_hi = clamp_f32(params[5u64], 0.01f32, 0.99f32)
+    let scatter = clamp_f32(params[6u64], 0.05f32, 0.98f32)
+    let enclosure = clamp_f32(params[7u64], 0.0f32, 1.0f32)
+    let open = clamp_f32(params[8u64], 0.0f32, 1.0f32)
+    let predelay = clamp_f32(params[9u64], 0.002f32, 0.12f32)
+    let mean_free = clamp_f32(params[10u64], 0.5f32, 80.0f32)
+    let min_dim = clamp_f32(params[11u64], 1.2f32, 120.0f32)
+    let speed_c = clamp_f32(params[12u64], 300.0f32, 390.0f32)
+    let flutter_risk = clamp_f32(params[13u64], 0.0f32, 1.0f32)
+    let metal_ring = clamp_f32(params[14u64], 0.0f32, 1.0f32)
+    let wet_mix = clamp_f32(params[15u64], 0.04f32, 0.95f32)
+
+    let early_l = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    let early_r = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    let late_l = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    let late_r = Vec.filled<f32>(n.to_u64(), 0.0f32)
+
+    let a_low_lp = 1.0f32 - std.f32.exp((-TAU_F32 * 360.0f32) / sr)
+    let a_hi_lp = 1.0f32 - std.f32.exp((-TAU_F32 * 2800.0f32) / sr)
+    let k_lo = -6.907755f32 / rt60_lo
+    let k_mid = -6.907755f32 / rt60_mid
+    let k_hi = -6.907755f32 / rt60_hi
+
+    let pre_samples = clamp_i32((predelay * sr).to_i32(), 0i32, n - 64i32)
+    let onset_tau = clamp_f32((0.016f32 + 0.048f32 * (1.0f32 - scatter)) * clamp_f32(mean_free / 6.0f32, 0.4f32, 2.2f32), 0.008f32, 0.16f32)
+    let grid_step = clamp_i32((sr / (1950.0f32 + 750.0f32 * scatter)).to_i32(), 4i32, 64i32)
+    let late_scale = clamp_f32(0.68f32 + 0.32f32 * enclosure, 0.25f32, 1.0f32) * (1.0f32 - open * 0.72f32)
+    let mode_gain = clamp_f32((1.0f32 - scatter * 0.7f32) * (1.0f32 - open * 0.85f32) * 0.15f32, 0.0f32, 0.18f32)
+    let flutter_step = clamp_i32((((2.0f32 * min_dim) / speed_c) * sr).to_i32(), 32i32, 16384i32)
+    let flutter_amt = flutter_risk * 0.28f32
+    let ring_gain = if metal_ring > 0.06f32 { clamp_f32(metal_ring * 0.24f32, 0.0f32, 0.22f32) } else { 0.0f32 }
+
+    let hi_weight = clamp_f32(0.18f32 + 0.94f32 * std.f32.pow(1.0f32 - alpha_hi, 1.35f32), 0.12f32, 1.12f32)
+    let mid_weight = clamp_f32(0.32f32 + 0.74f32 * std.f32.pow(1.0f32 - alpha_mid, 1.10f32), 0.25f32, 1.08f32)
+
+    let m_cnt = clamp_i32(mode_count, 0i32, 3i32)
+    let rng: u32 = if seed == 0u32 { 0x50425236u32 } else { seed }
+
+    // 2-stage Schroeder allpass lengths for silky hall tail diffusion (mutually prime per channel)
+    let sr_sc = sr / 48000.0f32
+    let ap_l0_n = clamp_i32((113.0f32 * sr_sc).to_i32(), 16i32, 512i32)
+    let ap_l1_n = clamp_i32((229.0f32 * sr_sc).to_i32(), 24i32, 768i32)
+    let ap_r0_n = clamp_i32((131.0f32 * sr_sc).to_i32(), 16i32, 512i32)
+    let ap_r1_n = clamp_i32((251.0f32 * sr_sc).to_i32(), 24i32, 768i32)
+
+    for ch in 0i32..2i32 {
+        let lp_lo1: f32 = 0.0f32
+        let lp_lo2: f32 = 0.0f32
+        let lp_hi1: f32 = 0.0f32
+        let lp_hi2: f32 = 0.0f32
+
+        rng = xorshift32(rng)
+        let next_imp: i32 = pre_samples + (rng_f32(rng) * grid_step.to_f32()).to_i32()
+
+        let mc1: [f32; 3] = [0.0f32; 3]
+        let mr2: [f32; 3] = [0.0f32; 3]
+        let min_g: [f32; 3] = [0.0f32; 3]
+        let mw: [f32; 3] = [0.0f32; 3]
+        let my1: [f32; 3] = [0.0f32; 3]
+        let my2: [f32; 3] = [0.0f32; 3]
+        for k in 0i32..m_cnt {
+            let kb = (k * 3i32).to_u64()
+            if kb + 2u64 < modes.len() {
+                let mf = clamp_f32(modes[kb], 25.0f32, 320.0f32)
+                let mbw = clamp_f32(modes[kb + 1u64], 1.5f32, 40.0f32)
+                let mwt = clamp_f32(modes[kb + 2u64], 0.02f32, 1.0f32)
+                let w = (TAU_F32 * mf) / sr
+                let rad = std.f32.exp((-std.f32.PI * mbw) / sr)
+                let sw = std.f32.sin(w)
+                let safe_sw = if sw > 0.01f32 { sw } else { 0.01f32 }
+                let ku = k.to_u64()
+                mc1[ku] = 2.0f32 * rad * std.f32.cos(w)
+                mr2[ku] = rad * rad
+                min_g[ku] = (1.0f32 - rad) * safe_sw * 1.4f32
+                mw[ku] = mwt
+            }
+        }
+
+        let r_f0 = if ch == 0i32 { 1180.0f32 } else { 1265.0f32 }
+        let r_f1 = if ch == 0i32 { 2140.0f32 } else { 2290.0f32 }
+        let rw0 = (TAU_F32 * r_f0) / sr
+        let rw1 = (TAU_F32 * r_f1) / sr
+        let r_rad = std.f32.exp((-TAU_F32 * (18.0f32 + 40.0f32 * alpha_hi)) / sr)
+        let rc1_0 = 2.0f32 * r_rad * std.f32.cos(rw0)
+        let rc1_1 = 2.0f32 * r_rad * std.f32.cos(rw1)
+        let rr2 = r_rad * r_rad
+        let rig0 = (1.0f32 - r_rad) * std.f32.sin(rw0) * 1.6f32
+        let rig1 = (1.0f32 - r_rad) * std.f32.sin(rw1) * 1.6f32
+        let ry1_0: f32 = 0.0f32
+        let ry2_0: f32 = 0.0f32
+        let ry1_1: f32 = 0.0f32
+        let ry2_1: f32 = 0.0f32
+
+        let ap0_len = if ch == 0i32 { ap_l0_n } else { ap_r0_n }
+        let ap1_len = if ch == 0i32 { ap_l1_n } else { ap_r1_n }
+        let ap0 = Vec.filled<f32>(ap0_len.to_u64(), 0.0f32)
+        let ap1 = Vec.filled<f32>(ap1_len.to_u64(), 0.0f32)
+        let api0: i32 = 0i32
+        let api1: i32 = 0i32
+        let ap_g = clamp_f32(0.42f32 + 0.24f32 * scatter, 0.35f32, 0.66f32)
+
+        for i in pre_samples..n {
+            let exc: f32 = 0.0f32
+            if i >= next_imp {
+                rng = xorshift32(rng)
+                exc = if (rng & 1u32) == 0u32 { 1.0f32 } else { -1.0f32 }
+                rng = xorshift32(rng)
+                let step_next = (grid_step.to_f32() * (0.45f32 + rng_f32(rng) * 1.10f32)).to_i32()
+                next_imp = i + (if step_next > 2i32 { step_next } else { 2i32 })
+            }
+            rng = xorshift32(rng)
+            exc += (rng_f32(rng) * 2.0f32 - 1.0f32) * 0.14f32
+
+            lp_lo1 += (exc - lp_lo1) * a_low_lp
+            lp_lo2 += (lp_lo1 - lp_lo2) * a_low_lp
+            lp_hi1 += (exc - lp_hi1) * a_hi_lp
+            lp_hi2 += (lp_hi1 - lp_hi2) * a_hi_lp
+            let band_lo = lp_lo2
+            let band_mid = lp_hi2 - lp_lo2
+            let band_hi = exc - lp_hi2
+
+            let t_rel = (i - pre_samples).to_f32() / sr
+            let onset = 1.0f32 - std.f32.exp(-t_rel / onset_tau)
+            let env_lo = std.f32.exp(k_lo * t_rel)
+            let env_mid = std.f32.exp(k_mid * t_rel)
+            let env_hi = std.f32.exp(k_hi * t_rel)
+
+            let flutter = if flutter_amt > 0.02f32 {
+                1.0f32 + flutter_amt * std.f32.exp(-t_rel * 4.2f32) * std.f32.cos((TAU_F32 * (i - pre_samples).to_f32()) / flutter_step.to_f32() + ch.to_f32() * 0.55f32)
+            } else {
+                1.0f32
+            }
+
+            let sample: f32 = (band_lo * env_lo * 0.94f32 + band_mid * env_mid * mid_weight + band_hi * env_hi * hi_weight) * onset * late_scale * flutter
+
+            if mode_gain > 0.005f32 && m_cnt > 0i32 {
+                let m_sum: f32 = 0.0f32
+                for k in 0i32..m_cnt {
+                    let ku = k.to_u64()
+                    let y = band_lo * env_lo * min_g[ku] + mc1[ku] * my1[ku] - mr2[ku] * my2[ku]
+                    my2[ku] = my1[ku]
+                    my1[ku] = y
+                    m_sum += y * mw[ku]
+                }
+                sample += m_sum * mode_gain * 0.36f32
+            }
+
+            if ring_gain > 0.005f32 {
+                let r0 = band_mid * env_mid * rig0 + rc1_0 * ry1_0 - rr2 * ry2_0
+                ry2_0 = ry1_0
+                ry1_0 = r0
+                let r1 = band_mid * env_mid * rig1 + rc1_1 * ry1_1 - rr2 * ry2_1
+                ry2_1 = ry1_1
+                ry1_1 = r1
+                sample += (r0 + r1) * ring_gain * 0.45f32
+            }
+
+            // 2-stage Schroeder allpass diffusion for lush silky hall density (zero graininess!)
+            let d0 = ap0[api0.to_u64()]
+            let v0 = sample - ap_g * d0
+            ap0[api0.to_u64()] = v0
+            let s0 = d0 + ap_g * v0
+            api0 += 1i32
+            if api0 >= ap0_len { api0 = 0i32 }
+
+            let d1 = ap1[api1.to_u64()]
+            let v1 = s0 - ap_g * d1
+            ap1[api1.to_u64()] = v1
+            let s1 = d1 + ap_g * v1
+            api1 += 1i32
+            if api1 >= ap1_len { api1 = 0i32 }
+
+            let final_s = sample * 0.48f32 + s1 * 0.52f32
+            if ch == 0i32 {
+                late_l[i.to_u64()] = final_s
+            } else {
+                late_r[i.to_u64()] = final_s
+            }
+        }
+    }
+
+    // Stamp image-source stereo early reflection taps with per-wall 3-band color & ITD
+    let t_cnt = clamp_i32(tap_count, 0i32, 32i32)
+    for k in 0i32..t_cnt {
+        let tb = (k * 8i32).to_u64()
+        if tb + 7u64 >= taps.len() {
+            break
+        }
+        let delay_s = taps[tb]
+        let itd_s = taps[tb + 1u64]
+        let pan = clamp_f32(taps[tb + 2u64], -0.98f32, 0.98f32)
+        let gain = taps[tb + 3u64]
+        let r_lo = taps[tb + 4u64]
+        let r_mid = taps[tb + 5u64]
+        let r_hi = taps[tb + 6u64]
+
+        let ang = (pan + 1.0f32) * 0.25f32 * std.f32.PI
+        let g_l = std.f32.cos(ang) * gain
+        let g_r = std.f32.sin(ang) * gain
+        let idx_l = ((delay_s - itd_s * 0.5f32) * sr).to_i32()
+        let idx_r = ((delay_s + itd_s * 0.5f32) * sr).to_i32()
+        let spread = clamp_i32(((1.0f32 - r_hi) * 9.0f32 + 2.0f32).to_i32(), 2i32, 12i32)
+        let sign = if (k & 1i32) != 0i32 { -1.0f32 } else { 1.0f32 }
+        let color = 0.55f32 * r_mid + 0.30f32 * r_lo + 0.15f32 * r_hi
+
+        let norm: f32 = 0.0f32
+        let q: i32 = -spread
+        while q <= spread {
+            norm += std.f32.cos((std.f32.PI * q.to_f32()) / (2.0f32 * (spread + 1i32).to_f32()))
+            q += 1i32
+        }
+        let inv_norm = 1.0f32 / (if norm > 0.000001f32 { norm } else { 0.000001f32 })
+
+        if idx_l >= 1i32 && idx_l < n - spread - 2i32 {
+            let ql: i32 = -spread
+            while ql <= spread {
+                let w = std.f32.cos((std.f32.PI * ql.to_f32()) / (2.0f32 * (spread + 1i32).to_f32())) * inv_norm
+                let pos = (idx_l + ql).to_u64()
+                early_l[pos] = early_l[pos] + sign * g_l * w * color
+                ql += 1i32
+            }
+            if r_hi > 0.50f32 && idx_l < n - 1i32 {
+                early_l[idx_l.to_u64()] = early_l[idx_l.to_u64()] + sign * g_l * (r_hi - 0.40f32) * 0.92f32
+            }
+        }
+        if idx_r >= 1i32 && idx_r < n - spread - 2i32 {
+            let qr: i32 = -spread
+            while qr <= spread {
+                let w = std.f32.cos((std.f32.PI * qr.to_f32()) / (2.0f32 * (spread + 1i32).to_f32())) * inv_norm
+                let pos = (idx_r + qr).to_u64()
+                early_r[pos] = early_r[pos] + sign * g_r * w * color
+                qr += 1i32
+            }
+            if r_hi > 0.50f32 && idx_r < n - 1i32 {
+                early_r[idx_r.to_u64()] = early_r[idx_r.to_u64()] + sign * g_r * (r_hi - 0.40f32) * 0.92f32
+            }
+        }
+    }
+
+    // Separate early & late physical energy normalization (enhanced realistic hall tail presence!)
+    let early_e: f32 = 0.0f32
+    let late_e: f32 = 0.0f32
+    for i in 0i32..n {
+        let iu = i.to_u64()
+        let el = early_l[iu]
+        let er = early_r[iu]
+        let ll = late_l[iu]
+        let lr = late_r[iu]
+        early_e += el * el + er * er
+        late_e += ll * ll + lr * lr
+    }
+
+    let target_early = clamp_f32(0.34f32 + 0.42f32 * (1.0f32 - alpha_mid) * enclosure, 0.16f32, 0.78f32)
+    let target_late = clamp_f32(0.42f32 + 1.28f32 * wet_mix * clamp_f32(std.f32.sqrt(rt60_mid / 1.65f32), 0.36f32, 1.42f32), 0.24f32, 1.92f32)
+    let e_scale = if early_e > 0.000000000001f32 { target_early / std.f32.sqrt(early_e * 0.5f32) } else { 0.0f32 }
+    let l_scale = if late_e > 0.000000000001f32 { target_late / std.f32.sqrt(late_e * 0.5f32) } else { 0.0f32 }
+
+    let dc_a = 1.0f32 - std.f32.exp((-TAU_F32 * 24.0f32) / sr)
+    let fade_n_raw = (sr * 0.028f32).to_i32()
+    let max_fade = n / 4i32
+    let fade_n = clamp_i32(if fade_n_raw < max_fade { fade_n_raw } else { max_fade }, 1i32, 4096i32)
+
+    let dc_l: f32 = 0.0f32
+    let dc_r: f32 = 0.0f32
+    for i in 0i32..n {
+        let iu = i.to_u64()
+        let vl: f32 = early_l[iu] * e_scale + late_l[iu] * l_scale
+        let vr: f32 = early_r[iu] * e_scale + late_r[iu] * l_scale
+        dc_l += (vl - dc_l) * dc_a
+        dc_r += (vr - dc_r) * dc_a
+        vl -= dc_l
+        vr -= dc_r
+        if i >= n - fade_n {
+            let fade = (n - 1i32 - i).to_f32() / fade_n.to_f32()
+            vl *= fade
+            vr *= fade
+        }
+        out_l[iu] = clamp_f32(vl, -0.98f32, 0.98f32)
+        out_r[iu] = clamp_f32(vr, -0.98f32, 0.98f32)
+    }
+
+    n
+}

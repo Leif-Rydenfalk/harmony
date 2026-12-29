@@ -1,0 +1,367 @@
+namespace harmony_blood_dsp
+
+@export("hb_abi_version")
+pub fn hb_abi_version() -> u32 {
+    ABI_VERSION
+}
+
+@export("hb_material_count")
+pub fn hb_material_count() -> i32 {
+    MATERIAL_COUNT
+}
+
+@export("hb_dungeon_mat_index")
+pub fn hb_dungeon_mat_index(dungeon_id: i32) -> i32 {
+    dungeon_mat_index_impl(dungeon_id)
+}
+
+@export("hb_material_prop")
+pub fn hb_material_prop(mat_idx: i32, prop_idx: i32) -> f32 {
+    material_prop_impl(mat_idx, prop_idx)
+}
+
+@export("hb_fibonacci_ray")
+pub fn hb_fibonacci_ray(idx: i32, axis: i32) -> f32 {
+    fibonacci_ray_impl(idx, axis)
+}
+
+@export("hb_minnaert_freq")
+pub fn hb_minnaert_freq(radius_mm: f32, depth_m: f32) -> f32 {
+    minnaert_freq_impl(radius_mm, depth_m)
+}
+
+@export("hb_minnaert_radius_mm")
+pub fn hb_minnaert_radius_mm(freq_hz: f32, depth_m: f32) -> f32 {
+    minnaert_radius_mm_impl(freq_hz, depth_m)
+}
+
+@export("hb_pa_horn_eq_gain")
+pub fn hb_pa_horn_eq_gain(freq_hz: f32, horn_res_hz: f32, distance_m: f32, wall_loss_hi_db: f32) -> f32 {
+    pa_horn_eq_gain_impl(freq_hz, horn_res_hz, distance_m, wall_loss_hi_db)
+}
+
+@export("hb_emberwild_reverb_params")
+pub fn hb_emberwild_reverb_params(
+    enclosure: f32,
+    free: f32,
+    open: f32,
+    absorb: f32,
+    deep: f32,
+    out_ptr: Option<std.ffi.MutPtr<f32>>,
+) -> i32 {
+    let .Some(out) = out_ptr else { return -1i32 }
+    let r = emberwild_reverb_params_impl(enclosure, free, open, absorb, deep)
+    provide { std.Unsafe } {
+        out.write_at(0u64, r.decay)
+        out.write_at(1u64, r.wet)
+        out.write_at(2u64, r.predelay)
+        out.write_at(3u64, r.damp)
+    }
+    4i32
+}
+
+@export("hb_solve_room_acoustics")
+pub fn hb_solve_room_acoustics(
+    w: f32,
+    h: f32,
+    d: f32,
+    alpha_low: f32,
+    alpha_mid: f32,
+    alpha_high: f32,
+    scatter: f32,
+    open: f32,
+    enclosure: f32,
+    submerged: f32,
+    deep: f32,
+    temp_c: f32,
+    humidity: f32,
+    out_ptr: Option<std.ffi.MutPtr<f32>>,
+) -> i32 {
+    let .Some(out) = out_ptr else { return -1i32 }
+    let r = solve_room_acoustics_impl(w, h, d, alpha_low, alpha_mid, alpha_high, scatter, open, enclosure, submerged, deep, temp_c, humidity)
+    provide { std.Unsafe } {
+        out.write_at(0u64, r.volume)
+        out.write_at(1u64, r.surface_area)
+        out.write_at(2u64, r.mean_free_path)
+        out.write_at(3u64, r.speed_of_sound)
+        out.write_at(4u64, r.alpha_low)
+        out.write_at(5u64, r.alpha_mid)
+        out.write_at(6u64, r.alpha_high)
+        out.write_at(7u64, r.rt60_low)
+        out.write_at(8u64, r.rt60_mid)
+        out.write_at(9u64, r.rt60_high)
+        out.write_at(10u64, r.sabine_rt60_mid)
+        out.write_at(11u64, r.critical_distance)
+        out.write_at(12u64, r.schroeder_freq_hz)
+        out.write_at(13u64, r.flutter_risk)
+        out.write_at(14u64, r.predelay_sec)
+        out.write_at(15u64, r.wet_mix)
+    }
+    16i32
+}
+
+/// walls_ptr packs `wall_count` pairs of `[mat_idx_f32, thickness_m]`.
+@export("hb_compute_occlusion")
+pub fn hb_compute_occlusion(
+    walls_ptr: Option<std.ffi.Ptr<f32>>,
+    wall_count: i32,
+    diffraction: f32,
+    submerged: f32,
+    distance_m: f32,
+    out_ptr: Option<std.ffi.MutPtr<f32>>,
+) -> i32 {
+    let .Some(out) = out_ptr else { return -1i32 }
+    let n_walls = clamp_i32(wall_count, 0i32, 32i32)
+    let loss_lo: f32 = 0.0f32
+    let loss_mid: f32 = 0.0f32
+    let loss_hi: f32 = 0.0f32
+    let actual_walls: i32 = 0i32
+
+    if n_walls > 0i32 {
+        let .Some(wp) = walls_ptr else { return -2i32 }
+        provide { std.Unsafe } {
+            for i in 0i32..n_walls {
+                let base = (i * 2i32).to_u64()
+                let mat_idx = wp.read_at(base).to_i32()
+                let thick = clamp_f32(wp.read_at(base + 1u64), 0.005f32, 8.0f32)
+                let m = material_by_index(mat_idx)
+                let e_lo = clamp_f32(m.tl_low * 0.08f32, 0.0f32, 3.5f32)
+                let e_mid = clamp_f32(m.tl_mid * 0.11f32, 0.0f32, 7.5f32)
+                let e_hi = clamp_f32(m.tl_high * 0.12f32, 0.0f32, 12.0f32)
+                loss_lo += e_lo + m.tl_low * thick
+                loss_mid += e_mid + m.tl_mid * thick
+                loss_hi += e_hi + m.tl_high * thick
+                actual_walls += 1i32
+            }
+        }
+    }
+
+    let r = compute_occlusion_from_losses_impl(loss_lo, loss_mid, loss_hi, actual_walls, diffraction, submerged, distance_m)
+    provide { std.Unsafe } {
+        out.write_at(0u64, r.occluded.to_f32())
+        out.write_at(1u64, r.gain)
+        out.write_at(2u64, r.lowpass_hz)
+        out.write_at(3u64, r.lowpass_q)
+        out.write_at(4u64, r.low_shelf_db)
+        out.write_at(5u64, r.high_shelf_db)
+        out.write_at(6u64, r.eff_low_db)
+        out.write_at(7u64, r.eff_mid_db)
+        out.write_at(8u64, r.eff_high_db)
+        out.write_at(9u64, r.t_low)
+        out.write_at(10u64, r.t_mid)
+        out.write_at(11u64, r.t_high)
+        out.write_at(12u64, r.wet_leak)
+    }
+    13i32
+}
+
+@export("hb_spatial_3d")
+pub fn hb_spatial_3d(
+    sx: f32,
+    sy: f32,
+    sz: f32,
+    lx: f32,
+    ly: f32,
+    lz: f32,
+    rx: f32,
+    ry: f32,
+    rz: f32,
+    max_dist: f32,
+    rolloff: f32,
+    near_span: f32,
+    max_pan: f32,
+    base_cut: f32,
+    min_cut: f32,
+    air_half_dist: f32,
+    occ_lp: f32,
+    out_ptr: Option<std.ffi.MutPtr<f32>>,
+) -> i32 {
+    let .Some(out) = out_ptr else { return -1i32 }
+    let r = spatial_3d_impl(sx, sy, sz, lx, ly, lz, rx, ry, rz, max_dist, rolloff, near_span, max_pan, base_cut, min_cut, air_half_dist, occ_lp)
+    provide { std.Unsafe } {
+        out.write_at(0u64, r.pan)
+        out.write_at(1u64, r.lp_hz)
+        out.write_at(2u64, r.gain)
+        out.write_at(3u64, r.dist)
+        out.write_at(4u64, r.room_boost)
+        out.write_at(5u64, r.itd_sec)
+    }
+    6i32
+}
+
+@export("hb_analyze_probe_walls")
+pub fn hb_analyze_probe_walls(
+    walls_ptr: Option<std.ffi.Ptr<f32>>,
+    wall_count: i32,
+    right_x: f32,
+    right_z: f32,
+    enclosure: f32,
+    free: f32,
+    open: f32,
+    fallback_absorb: f32,
+    out_summary_ptr: Option<std.ffi.MutPtr<f32>>,
+    out_taps_ptr: Option<std.ffi.MutPtr<f32>>,
+) -> i32 {
+    let .Some(sum_out) = out_summary_ptr else { return -1i32 }
+    let .Some(tap_out) = out_taps_ptr else { return -1i32 }
+    let cnt = clamp_i32(wall_count, 0i32, 64i32)
+    let w_vec = Vec.filled<f32>((cnt * 6i32).to_u64(), 0.0f32)
+    if cnt > 0i32 {
+        let .Some(wp) = walls_ptr else { return -2i32 }
+        provide { std.Unsafe } {
+            let total = cnt * 6i32
+            for i in 0i32..total {
+                w_vec[i.to_u64()] = wp.read_at(i.to_u64())
+            }
+        }
+    }
+    let taps_vec = Vec.filled<f32>(56u64, 0.0f32)
+    let res = analyze_probe_walls_impl(w_vec, cnt, right_x, right_z, enclosure, free, open, fallback_absorb, mut taps_vec)
+    provide { std.Unsafe } {
+        sum_out.write_at(0u64, res.room_size)
+        sum_out.write_at(1u64, res.absorb)
+        sum_out.write_at(2u64, res.enclosure)
+        sum_out.write_at(3u64, res.open)
+        sum_out.write_at(4u64, res.hf_cut_hz)
+        sum_out.write_at(5u64, res.metal_ring)
+        sum_out.write_at(6u64, res.brightness)
+        sum_out.write_at(7u64, res.tap_count.to_f32())
+        let tap_floats = res.tap_count * 7i32
+        for i in 0i32..tap_floats {
+            tap_out.write_at(i.to_u64(), taps_vec[i.to_u64()])
+        }
+    }
+    res.tap_count
+}
+
+@export("hb_hadamard_fdn_process")
+pub fn hb_hadamard_fdn_process(
+    left_ptr: Option<std.ffi.MutPtr<f32>>,
+    right_ptr: Option<std.ffi.MutPtr<f32>>,
+    n_samples: i32,
+    sr: f32,
+    rt60: f32,
+    wet: f32,
+    damp_hz: f32,
+    mod_depth: f32,
+) -> i32 {
+    let .Some(lp) = left_ptr else { return -1i32 }
+    let .Some(rp) = right_ptr else { return -1i32 }
+    let n = clamp_i32(n_samples, 0i32, 524288i32)
+    if n <= 0i32 {
+        return 0i32
+    }
+    let l_vec = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    let r_vec = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    provide { std.Unsafe } {
+        for i in 0i32..n {
+            let iu = i.to_u64()
+            l_vec[iu] = lp.read_at(iu)
+            r_vec[iu] = rp.read_at(iu)
+        }
+    }
+    let done = hadamard_fdn_process_impl(mut l_vec, mut r_vec, sr, rt60, wet, damp_hz, mod_depth)
+    provide { std.Unsafe } {
+        for i in 0i32..done {
+            let iu = i.to_u64()
+            lp.write_at(iu, l_vec[iu])
+            rp.write_at(iu, r_vec[iu])
+        }
+    }
+    done
+}
+
+@export("hb_synth_pbr_ir")
+pub fn hb_synth_pbr_ir(
+    params_ptr: Option<std.ffi.Ptr<f32>>,
+    taps_ptr: Option<std.ffi.Ptr<f32>>,
+    tap_count: i32,
+    modes_ptr: Option<std.ffi.Ptr<f32>>,
+    mode_count: i32,
+    out_l_ptr: Option<std.ffi.MutPtr<f32>>,
+    out_r_ptr: Option<std.ffi.MutPtr<f32>>,
+    n_samples: i32,
+    seed: u32,
+) -> i32 {
+    let .Some(pp) = params_ptr else { return -1i32 }
+    let .Some(olp) = out_l_ptr else { return -1i32 }
+    let .Some(orp) = out_r_ptr else { return -1i32 }
+    let n = clamp_i32(n_samples, 256i32, 384000i32)
+
+    let p_vec = Vec.filled<f32>(16u64, 0.0f32)
+    provide { std.Unsafe } {
+        for i in 0i32..16i32 {
+            p_vec[i.to_u64()] = pp.read_at(i.to_u64())
+        }
+    }
+
+    let t_cnt = clamp_i32(tap_count, 0i32, 32i32)
+    let t_vec = Vec.filled<f32>((t_cnt * 8i32).to_u64(), 0.0f32)
+    if t_cnt > 0i32 {
+        let .Some(tp) = taps_ptr else { return -2i32 }
+        provide { std.Unsafe } {
+            let tf = t_cnt * 8i32
+            for i in 0i32..tf {
+                t_vec[i.to_u64()] = tp.read_at(i.to_u64())
+            }
+        }
+    }
+
+    let m_cnt = clamp_i32(mode_count, 0i32, 3i32)
+    let m_vec = Vec.filled<f32>((m_cnt * 3i32).to_u64(), 0.0f32)
+    if m_cnt > 0i32 {
+        let .Some(mp) = modes_ptr else { return -3i32 }
+        provide { std.Unsafe } {
+            let mf = m_cnt * 3i32
+            for i in 0i32..mf {
+                m_vec[i.to_u64()] = mp.read_at(i.to_u64())
+            }
+        }
+    }
+
+    let l_vec = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    let r_vec = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    let done = synth_pbr_ir_impl(p_vec, t_vec, t_cnt, m_vec, m_cnt, mut l_vec, mut r_vec, n, seed)
+    if done <= 0i32 {
+        return done
+    }
+    provide { std.Unsafe } {
+        for i in 0i32..done {
+            let iu = i.to_u64()
+            olp.write_at(iu, l_vec[iu])
+            orp.write_at(iu, r_vec[iu])
+        }
+    }
+    done
+}
+
+@export("hb_render_pa_phrase")
+pub fn hb_render_pa_phrase(
+    out_l_ptr: Option<std.ffi.MutPtr<f32>>,
+    out_r_ptr: Option<std.ffi.MutPtr<f32>>,
+    n_samples: i32,
+    sr: f32,
+    phrase_kind: i32,
+    root_hz: f32,
+    rt60_sec: f32,
+    pa_drive: f32,
+    seed: u32,
+) -> i32 {
+    let .Some(olp) = out_l_ptr else { return -1i32 }
+    let .Some(orp) = out_r_ptr else { return -1i32 }
+    let n = clamp_i32(n_samples, 512i32, 384000i32)
+    let l_vec = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    let r_vec = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    let done = render_pa_phrase_impl(mut l_vec, mut r_vec, n, sr, phrase_kind, root_hz, rt60_sec, pa_drive, seed)
+    if done <= 0i32 {
+        return done
+    }
+    provide { std.Unsafe } {
+        for i in 0i32..done {
+            let iu = i.to_u64()
+            olp.write_at(iu, l_vec[iu])
+            orp.write_at(iu, r_vec[iu])
+        }
+    }
+    done
+}

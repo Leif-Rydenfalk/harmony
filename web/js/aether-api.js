@@ -20,6 +20,8 @@ import {
   resolvePbrMaterial,
   minnaertFrequency,
   minnaertRadiusMm,
+  paHornEqGain,
+  processHadamardLongHall,
   solveRoomAcoustics,
   computeImageSourceReflections,
   synthesizePbrImpulseResponse,
@@ -27,6 +29,9 @@ import {
   createPbrConvolverRig,
   computeOcclusion,
   applyOcclusionToNodes,
+  readyBloodDsp,
+  isBloodDspReady,
+  getBloodDspSync,
 } from './pbr-acoustics.js';
 import { createGameSfx, createMasterCeiling, computeSpatialFromListener, SFX_CATALOG } from './game-sfx.js';
 import {
@@ -38,7 +43,13 @@ import {
   AMBIENCE_FEATURE_MAP,
   evaluateAmbienceFeatures,
 } from './game-ambience.js';
-import { createGameMusic, makeMusic, MUSIC_THEMES } from './game-music.js';
+import {
+  createGameMusic,
+  makeMusic,
+  MUSIC_THEMES,
+  createDiegeticSpeakerMusic,
+  DIEGETIC_SPEAKER_DEFAULTS,
+} from './game-music.js';
 
 export const ALL_TRACKS = { ...JAZZ_MOLL_TRACKS, ...FULL_SONGS, ...REALM_TRACKS, ...ORCHESTRA_TRACKS };
 
@@ -106,6 +117,8 @@ export {
   resolvePbrMaterial,
   minnaertFrequency,
   minnaertRadiusMm,
+  paHornEqGain,
+  processHadamardLongHall,
   solveRoomAcoustics,
   computeImageSourceReflections,
   synthesizePbrImpulseResponse,
@@ -113,6 +126,9 @@ export {
   createPbrConvolverRig,
   computeOcclusion,
   applyOcclusionToNodes,
+  readyBloodDsp,
+  isBloodDspReady,
+  getBloodDspSync,
   createGameSfx,
   createMasterCeiling,
   computeSpatialFromListener,
@@ -127,4 +143,6 @@ export {
   createGameMusic,
   makeMusic,
   MUSIC_THEMES,
+  createDiegeticSpeakerMusic,
+  DIEGETIC_SPEAKER_DEFAULTS,
 };

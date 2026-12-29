@@ -1,0 +1,188 @@
+namespace harmony_blood_dsp
+
+test "all 28 PBR materials and dungeon IDs have physical bounds" {
+    assert(MATERIAL_COUNT == 28i32)
+    for i in 0i32..28i32 {
+        let m = material_by_index(i)
+        assert(m.alpha_low > 0.0f32 && m.alpha_low < 1.0f32)
+        assert(m.alpha_mid > 0.0f32 && m.alpha_mid < 1.0f32)
+        assert(m.alpha_high > 0.0f32 && m.alpha_high < 1.0f32)
+        assert(m.tl_low > 0.0f32 && m.tl_mid > m.tl_low && m.tl_high > m.tl_mid)
+        assert(m.hf_cut_hz >= 900.0f32 && m.hf_cut_hz <= 13000.0f32)
+    }
+    assert(dungeon_mat_index_impl(2i32) == 0i32)
+    assert(dungeon_mat_index_impl(32i32) == 22i32)
+    assert(dungeon_mat_index_impl(3i32) == 12i32)
+}
+
+test "24-ray Emberwild Fibonacci lattice produces unit directions and realistic reverb params" {
+    for i in 0i32..24i32 {
+        let x = fibonacci_ray_impl(i, 0i32)
+        let y = fibonacci_ray_impl(i, 1i32)
+        let z = fibonacci_ray_impl(i, 2i32)
+        let len = std.f32.sqrt(x * x + y * y + z * z)
+        assert(std.f32.abs(len - 1.0f32) < 0.01f32)
+    }
+    let cavern = emberwild_reverb_params_impl(1.0f32, 12.0f32, 0.0f32, 0.06f32, 0.2f32)
+    let meadow = emberwild_reverb_params_impl(0.15f32, 20.0f32, 0.95f32, 0.65f32, 0.0f32)
+    assert(cavern.decay > meadow.decay * 3.0f32)
+    assert(cavern.wet > 0.60f32 && meadow.wet < 0.15f32)
+}
+
+test "3-band Eyring RT60 and realistic wetMix hierarchy across pool, concrete, corridor, carpet, sky" {
+    let m_tile = material_by_index(0i32)
+    let m_conc = material_by_index(3i32)
+    let m_carp = material_by_index(22i32)
+
+    let pool = solve_room_acoustics_impl(24.0f32, 10.0f32, 30.0f32, m_tile.alpha_low, m_tile.alpha_mid, m_tile.alpha_high, m_tile.scatter, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 20.0f32, 0.65f32)
+    let concrete = solve_room_acoustics_impl(14.0f32, 6.0f32, 20.0f32, m_conc.alpha_low, m_conc.alpha_mid, m_conc.alpha_high, m_conc.scatter, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 20.0f32, 0.52f32)
+    let corridor = solve_room_acoustics_impl(4.0f32, 3.6f32, 22.0f32, m_conc.alpha_low, m_conc.alpha_mid, m_conc.alpha_high, m_conc.scatter, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 20.0f32, 0.52f32)
+    let carpet = solve_room_acoustics_impl(8.0f32, 3.2f32, 10.0f32, m_carp.alpha_low, m_carp.alpha_mid, m_carp.alpha_high, m_carp.scatter, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 20.0f32, 0.52f32)
+    let sky = solve_room_acoustics_impl(30.0f32, 20.0f32, 30.0f32, m_conc.alpha_low, m_conc.alpha_mid, m_conc.alpha_high, m_conc.scatter, 0.95f32, 0.15f32, 0.0f32, 0.0f32, 20.0f32, 0.52f32)
+
+    assert(pool.rt60_mid > concrete.rt60_mid)
+    assert(concrete.rt60_mid > carpet.rt60_mid)
+    assert(sky.rt60_mid < 0.45f32)
+    assert(carpet.rt60_low > carpet.rt60_high * 2.5f32)
+
+    // Lush realistic wetMix targets per material class
+    assert(pool.wet_mix >= 0.62f32 && pool.wet_mix <= 0.78f32)
+    assert(concrete.wet_mix >= 0.48f32 && concrete.wet_mix <= 0.65f32)
+    assert(corridor.wet_mix >= 0.40f32 && corridor.wet_mix <= 0.55f32)
+    assert(carpet.wet_mix >= 0.15f32 && carpet.wet_mix <= 0.24f32)
+    assert(sky.wet_mix >= 0.08f32 && sky.wet_mix <= 0.14f32)
+}
+
+test "3-band wall occlusion, doorway Fresnel diffraction and PA horn bandpass EQ" {
+    let m_conc = material_by_index(3i32)
+    let thick = 0.35f32
+    let lo = clamp_f32(m_conc.tl_low * 0.08f32, 0.0f32, 3.5f32) + m_conc.tl_low * thick
+    let mid = clamp_f32(m_conc.tl_mid * 0.11f32, 0.0f32, 7.5f32) + m_conc.tl_mid * thick
+    let hi = clamp_f32(m_conc.tl_high * 0.12f32, 0.0f32, 12.0f32) + m_conc.tl_high * thick
+
+    let sealed = compute_occlusion_from_losses_impl(lo, mid, hi, 1i32, 0.0f32, 0.0f32, 10.0f32)
+    let doorway = compute_occlusion_from_losses_impl(lo, mid, hi, 1i32, 0.45f32, 0.0f32, 10.0f32)
+    assert(sealed.occluded == 1i32)
+    assert(sealed.eff_low_db < 12.0f32 && sealed.eff_high_db > 40.0f32)
+    assert(sealed.lowpass_hz < 950.0f32 && sealed.low_shelf_db > 0.0f32)
+    assert(doorway.t_low > sealed.t_low)
+    assert((doorway.t_low - sealed.t_low) > (doorway.t_high - sealed.t_high))
+
+    // PA ceiling horn bandpass peaks at ~1.35 kHz and rejects sub-bass & extreme treble
+    let g_sub = pa_horn_eq_gain_impl(80.0f32, 1350.0f32, 6.0f32, 0.0f32)
+    let g_mid = pa_horn_eq_gain_impl(1350.0f32, 1350.0f32, 6.0f32, 0.0f32)
+    let g_hi = pa_horn_eq_gain_impl(10000.0f32, 1350.0f32, 6.0f32, 0.0f32)
+    assert(g_mid > g_sub * 6.0f32)
+    assert(g_mid > g_hi * 4.0f32)
+}
+
+test "3D spatial engine and exact Minnaert bubble physics" {
+    let sp = spatial_3d_impl(10.0f32, 1.6f32, 0.0f32, 0.0f32, 1.6f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 48.0f32, 1.45f32, 3.2f32, 0.9f32, 14000.0f32, 950.0f32, 18.0f32, -1.0f32)
+    assert(sp.pan > 0.85f32)
+    assert(sp.dist > 9.9f32 && sp.dist < 10.1f32)
+    assert(sp.lp_hz < 10000.0f32 && sp.lp_hz > 3000.0f32)
+    assert(sp.itd_sec > 0.0002f32)
+
+    let f1 = minnaert_freq_impl(2.0f32, 0.0f32)
+    let f10 = minnaert_freq_impl(2.0f32, 10.0f32)
+    assert(std.f32.abs(f1 - 1630.0f32) < 1.5f32)
+    assert(f10 > f1 * 1.38f32)
+    let r_back = minnaert_radius_mm_impl(f10, 10.0f32)
+    assert(std.f32.abs(r_back - 2.0f32) < 0.01f32)
+}
+
+test "8-line Hadamard FDN Long Hall Reverb creates lush stereo tail from impulse" {
+    let n: i32 = 8192i32
+    let l = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    let r = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    for j in 0i32..8i32 {
+        l[j.to_u64()] = 0.85f32
+        r[j.to_u64()] = 0.85f32
+    }
+    let done = hadamard_fdn_process_impl(mut l, mut r, 16000.0f32, 3.2f32, 0.85f32, 4200.0f32, 0.45f32)
+    assert(done == n)
+    let tail_e: f32 = 0.0f32
+    let diff_e: f32 = 0.0f32
+    for i in 2048i32..n {
+        let iu = i.to_u64()
+        assert(std.f32.is_finite(l[iu]) && std.f32.is_finite(r[iu]))
+        tail_e += l[iu] * l[iu] + r[iu] * r[iu]
+        let d = l[iu] - r[iu]
+        diff_e += d * d
+    }
+    assert(tail_e > 0.05f32)
+    assert(diff_e > 0.01f32)
+}
+
+test "PBR stereo IR synthesis and PA orchestral/organ phrase render cleanly" {
+    let n: i32 = 4096i32
+    let params = Vec.filled<f32>(16u64, 0.0f32)
+    params[0u64] = 16000.0f32
+    params[1u64] = 3.2f32
+    params[2u64] = 2.8f32
+    params[3u64] = 2.2f32
+    params[4u64] = 0.025f32
+    params[5u64] = 0.035f32
+    params[6u64] = 0.12f32
+    params[7u64] = 1.0f32
+    params[8u64] = 0.0f32
+    params[9u64] = 0.018f32
+    params[10u64] = 10.0f32
+    params[11u64] = 8.0f32
+    params[12u64] = 343.42f32
+    params[13u64] = 0.55f32
+    params[14u64] = 0.10f32
+    params[15u64] = 0.72f32
+
+    let taps = Vec.filled<f32>(16u64, 0.0f32)
+    taps[0u64] = 0.022f32
+    taps[1u64] = -0.0002f32
+    taps[2u64] = -0.7f32
+    taps[3u64] = 0.55f32
+    taps[4u64] = 0.98f32
+    taps[5u64] = 0.97f32
+    taps[6u64] = 0.92f32
+    taps[7u64] = 0.10f32
+    taps[8u64] = 0.034f32
+    taps[9u64] = 0.0002f32
+    taps[10u64] = 0.7f32
+    taps[11u64] = 0.48f32
+    taps[12u64] = 0.98f32
+    taps[13u64] = 0.97f32
+    taps[14u64] = 0.90f32
+    taps[15u64] = 0.10f32
+
+    let modes = Vec.filled<f32>(3u64, 0.0f32)
+    modes[0u64] = 43.0f32
+    modes[1u64] = 1.8f32
+    modes[2u64] = 0.9f32
+
+    let ir_l = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    let ir_r = Vec.filled<f32>(n.to_u64(), 0.0f32)
+    let done_ir = synth_pbr_ir_impl(params, taps, 2i32, modes, 1i32, mut ir_l, mut ir_r, n, 42u32)
+    assert(done_ir == n)
+    let pk: f32 = 0.0f32
+    for i in 0i32..n {
+        let iu = i.to_u64()
+        assert(std.f32.is_finite(ir_l[iu]) && std.f32.is_finite(ir_r[iu]))
+        let a = std.f32.abs(ir_l[iu])
+        if a > pk { pk = a }
+    }
+    assert(pk > 0.05f32 && pk <= 0.99f32)
+
+    // Render orchestral cello/organ/bell PA speaker phrases
+    for kind in 0i32..3i32 {
+        let pl = Vec.filled<f32>(2048u64, 0.0f32)
+        let pr = Vec.filled<f32>(2048u64, 0.0f32)
+        let pn = render_pa_phrase_impl(mut pl, mut pr, 2048i32, 16000.0f32, kind, 146.83f32, 1.4f32, 1.1f32, 77u32 + kind.to_u32())
+        assert(pn == 2048i32)
+        let ppk: f32 = 0.0f32
+        for i in 0i32..2048i32 {
+            let iu = i.to_u64()
+            assert(std.f32.is_finite(pl[iu]) && std.f32.is_finite(pr[iu]))
+            let a = std.f32.abs(pl[iu])
+            if a > ppk { ppk = a }
+        }
+        assert(ppk > 0.01f32 && ppk <= 0.96f32)
+    }
+}

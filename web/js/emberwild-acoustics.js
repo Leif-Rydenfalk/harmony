@@ -1,7 +1,9 @@
-// Emberwild-Compatible Procedural 24-Ray Fibonacci Acoustic Engine
-// Mirrors emberwild/src/audio/acoustics.js exactly so every Aetherplant sound,
-// bow/arrow, footstep, block break, ambience, and heavenly symphony integrates
-// seamlessly with Emberwild's real-time raytraced reverb system.
+// Emberwild-Compatible Procedural 24-Ray Fibonacci Acoustic Engine (harmony-audio@0.7.0)
+// Accelerated by Pure Blood 0.0.26 WASM (`harmony-blood-dsp.wasm`) with seamless JS fallback.
+// Mirrors emberwild/src/audio/acoustics.js so every Harmony sound, footstep, weapon,
+// ambience, and rare diegetic PA speaker integrates seamlessly with real-time ray-traced reverb.
+
+import { getBloodDspSync, MATERIAL_KEY_TO_INDEX } from './blood-dsp.js';
 
 export const ABSORB = {
   stone: 0.08, duskstone: 0.06, cinder: 0.15, brick: 0.1, ice: 0.04, glass: 0.05, metal: 0.07, crystal: 0.05, bone: 0.15, cloudstone: 0.5,
@@ -40,15 +42,20 @@ export function probe(world, x, y, z) {
   return { enclosure: hits / n, free: dsum / n, open, absorb: hits ? asum / hits : 1 };
 }
 
-// Sabine-like probe -> reverb parameters (matches Emberwild acoustics.js)
+// Sabine-like probe -> realistic reverb parameters (Blood 0.0.26 WASM accelerated)
 export function reverbParams(p, { deep = 0 } = {}) {
+  const dsp = getBloodDspSync();
+  if (dsp) {
+    const r = dsp.emberwildReverbParams(p, deep);
+    if (r) return r;
+  }
   const size = Math.max(1, p.free), refl = 1 - p.absorb;
-  let decay = 0.15 + size * 0.16 * (0.25 + refl * refl * 1.6);
+  let decay = 0.18 + size * 0.185 * (0.28 + refl * refl * 1.72);
   decay *= 1 - p.open * 0.8;
-  decay = Math.min(8.5, Math.max(0.15, decay * (1 + deep * 0.7)));
-  const wet = Math.min(0.85, Math.pow(p.enclosure, 1.6) * (1 - p.open * 0.9) * (0.25 + refl * 0.75) * 0.65 + deep * 0.16);
-  const predelay = Math.min(0.11, size * 2 / 340);
-  const damp = Math.max(700, 800 + 9000 * Math.pow(refl, 1.4) / (1 + size / 8) * (1 - deep * 0.5));
+  decay = Math.min(9.2, Math.max(0.15, decay * (1 + deep * 0.7)));
+  const wet = Math.min(0.88, Math.max(0.0, Math.pow(p.enclosure, 1.45) * (1 - p.open * 0.90) * (0.26 + refl * 0.74) * 0.78 + deep * 0.16));
+  const predelay = Math.min(0.11, size * 2 / 343.42);
+  const damp = Math.max(700, 800 + 9200 * Math.pow(refl, 1.4) / (1 + size / 8) * (1 - deep * 0.45));
   return { decay, wet, predelay, damp };
 }
 
@@ -177,10 +184,26 @@ export function pbrAcousticOf(materialIdOrKey) {
   return PBR_MATERIALS[fam] || PBR_MATERIALS.stone;
 }
 
+const _packedWallScratch = new Float32Array(64 * 6);
+const _LEGACY_TO_PBR_IDX = Object.freeze({
+  glazed_tile: MATERIAL_KEY_TO_INDEX.glazed_tile,
+  wet_tile: MATERIAL_KEY_TO_INDEX.wet_tile,
+  water: MATERIAL_KEY_TO_INDEX.water_surface,
+  obsidian: MATERIAL_KEY_TO_INDEX.obsidian_glass,
+  metal: MATERIAL_KEY_TO_INDEX.steel_plate,
+  concrete: MATERIAL_KEY_TO_INDEX.concrete_raw,
+  stone: MATERIAL_KEY_TO_INDEX.stone_ashlar,
+  brick: MATERIAL_KEY_TO_INDEX.brick_unpainted,
+  wood: MATERIAL_KEY_TO_INDEX.wood_oak,
+  foliage: MATERIAL_KEY_TO_INDEX.foliage_canopy,
+  soil: MATERIAL_KEY_TO_INDEX.soil_moss,
+  carpet: MATERIAL_KEY_TO_INDEX.carpet_plush,
+});
+
 /**
  * Convert a ray-traced probe (walls: [[dist, absorb, dx, dy, dz, mat?]], enclosure, free, open, absorb)
  * into up to 6 stereo early-reflection taps + room material summary for real-time PBR reverb & close echoes.
- * Zero heavy allocations when reusing an optional `out` object.
+ * Accelerated via Pure Blood 0.0.26 WASM when loaded; zero heavy allocations when reusing `out`.
  */
 export function analyzeRaytracedProbe(p, right = [1, 0], out = null) {
   const res = out || {
@@ -200,12 +223,58 @@ export function analyzeRaytracedProbe(p, right = [1, 0], out = null) {
   const rLen = Math.hypot(rx, rz) || 1;
   const nx = rx / rLen, nz = rz / rLen;
 
+  const walls = Array.isArray(p.walls) ? p.walls : [];
+  const dsp = getBloodDspSync();
+  if (dsp) {
+    const cnt = Math.min(64, walls.length);
+    for (let i = 0; i < cnt; i++) {
+      const w = walls[i];
+      const o = i * 6;
+      _packedWallScratch[o] = Number(w[0]) || 0;
+      _packedWallScratch[o + 1] = w[1] != null ? Number(w[1]) : -1;
+      _packedWallScratch[o + 2] = Number(w[2]) || 0;
+      _packedWallScratch[o + 3] = Number(w[3]) || 0;
+      _packedWallScratch[o + 4] = Number(w[4]) || 0;
+      let matIdx = -1;
+      if (w[5] != null) {
+        if (typeof w[5] === 'number') matIdx = dsp.dungeonMatIndex(w[5] | 0);
+        else if (typeof w[5] === 'string') {
+          const k = w[5].trim().toLowerCase();
+          matIdx = MATERIAL_KEY_TO_INDEX[k] ?? _LEGACY_TO_PBR_IDX[k] ?? -1;
+        }
+      }
+      _packedWallScratch[o + 5] = matIdx;
+    }
+    const solved = dsp.analyzeProbeWalls(
+      _packedWallScratch,
+      cnt,
+      nx,
+      nz,
+      Number(p.enclosure ?? 0.7),
+      Number(p.free ?? 8),
+      Number(p.open ?? 0),
+      Number(p.absorb ?? 0.12),
+    );
+    if (solved) {
+      res.roomSize = solved.roomSize;
+      res.absorb = solved.absorb;
+      res.enclosure = solved.enclosure;
+      res.open = solved.open;
+      res.hfCutHz = solved.hfCutHz;
+      res.metalRing = solved.metalRing;
+      res.brightness = solved.brightness;
+      res.taps.length = 0;
+      const tapLim = Math.min(6, solved.taps.length);
+      for (let i = 0; i < tapLim; i++) res.taps.push(solved.taps[i]);
+      return res;
+    }
+  }
+
   res.roomSize = Math.max(3, Math.min(90, (Number(p.free) || 8) * 1.9));
   res.absorb = Math.max(0.02, Math.min(0.95, Number(p.absorb ?? 0.12)));
   res.enclosure = Math.max(0, Math.min(1, Number(p.enclosure ?? 0.7)));
   res.open = Math.max(0, Math.min(1, Number(p.open ?? 0)));
 
-  const walls = Array.isArray(p.walls) ? p.walls : [];
   let cutSum = 0, metalSum = 0, brightSum = 0, matCount = 0;
   res.taps.length = 0;
 

@@ -1,4 +1,5 @@
-// Harmony Physical PBR Acoustic & Reverb Simulation Engine (harmony-audio@0.6.0)
+// Harmony Physical PBR Acoustic & Reverb Simulation Engine (harmony-audio@0.7.0)
+// Accelerated by Pure Blood 0.0.26 WASM (`harmony-blood-dsp.wasm`) with seamless 1:1 JS fallback.
 // Zero-dependency browser/Node ES module — Safari & 2019 iPad voice-capped, LRU-cached & GC-clean.
 //
 // Provides:
@@ -6,13 +7,23 @@
 //      3-band wall transmission loss dB/m, metallic/ceramic modal ring & impact timbre)
 //   2. solveRoomAcoustics() — True Eyring/Sabine 3-band RT60, air absorption, critical distance,
 //      Schroeder frequency, flutter-echo risk & axial/tangential room eigenmodes (f = c / 2L)
-//   3. computeImageSourceReflections() & synthesizePbrImpulseResponse() — Stereo physically modeled
-//      image-source early reflections + 3-band velvet-noise late diffuse tail + eigenmode warmth
-//   4. createPbrIrCache() & createPbrConvolverRig() — Click-free crossfading ConvolverNode reverb bus
-//      with 2019 iPad compact budget & graceful Delay/FDN fallback when ConvolverNode is absent
-//   5. computeOcclusion() & applyOcclusionToNodes() — Multi-band wall transmission + Fresnel edge
-//      diffraction + underwater acoustic impedance occlusion
-//   6. minnaertFrequency() / minnaertRadiusMm() — Exact Minnaert bubble acoustics (f = 3.26 / r)
+//   3. computeImageSourceReflections() & synthesizePbrImpulseResponse() — Pure Blood WASM
+//      stereo image-source early reflections + 3-band Schroeder-diffused velvet late tail + eigenmodes
+//   4. processHadamardLongHall() — Pure Blood 8-line Orthogonal Hadamard FDN Long Hall Reverb
+//   5. createPbrIrCache() & createPbrConvolverRig() — Click-free crossfading ConvolverNode reverb bus
+//      with dedicated `wetInput` for diegetic PA speakers + strict ctx.sampleRate matching
+//   6. computeOcclusion(), applyOcclusionToNodes() & paHornEqGain() — Multi-band wall transmission
+//      + Fresnel edge diffraction + underwater impedance + 380-3400 Hz PA horn bandpass EQ
+//   7. minnaertFrequency() / minnaertRadiusMm() — Exact Minnaert bubble acoustics (f = 3.26 / r)
+
+import {
+  getBloodDspSync,
+  readyBloodDsp,
+  isBloodDspReady,
+  MATERIAL_KEY_TO_INDEX,
+} from './blood-dsp.js';
+
+export { readyBloodDsp, isBloodDspReady, getBloodDspSync };
 
 const TAU = Math.PI * 2;
 export const SPEED_OF_SOUND_20C = 343.42;
@@ -43,6 +54,8 @@ function makeRng(seed = 202606) {
 export function minnaertFrequency(radiusMm, depthM = 0) {
   const rMm = clamp(Number(radiusMm) || 1.5, 0.15, 25.0);
   const d = Math.max(0, Number(depthM) || 0);
+  const dsp = getBloodDspSync();
+  if (dsp) return dsp.minnaertFrequency(rMm, d);
   const rMeters = rMm * 0.001;
   return (3.26 / rMeters) * Math.sqrt(1 + 0.098 * d);
 }
@@ -53,7 +66,63 @@ export function minnaertFrequency(radiusMm, depthM = 0) {
 export function minnaertRadiusMm(freqHz, depthM = 0) {
   const f = clamp(Number(freqHz) || 1000, 120, 22000);
   const d = Math.max(0, Number(depthM) || 0);
+  const dsp = getBloodDspSync();
+  if (dsp) return dsp.minnaertRadiusMm(f, d);
   return (3260 * Math.sqrt(1 + 0.098 * d)) / f;
+}
+
+/**
+ * 380-3400 Hz ceiling PA speaker horn bandpass EQ gain with 1.35 kHz throat resonance.
+ */
+export function paHornEqGain(freqHz, hornResHz = 1350, distanceM = 6, wallLossHiDb = 0) {
+  const dsp = getBloodDspSync();
+  if (dsp) return dsp.paHornEqGain(freqHz, hornResHz, distanceM, wallLossHiDb);
+  const f = clamp(Number(freqHz) || 1000, 20, 20000);
+  const fRes = clamp(Number(hornResHz) || 1350, 800, 2400);
+  const dist = clamp(Number(distanceM) || 0, 0, 120);
+  const wallDb = clamp(Number(wallLossHiDb) || 0, 0, 72);
+  const hpR = 380 / f;
+  const hpMag = 1 / Math.sqrt(1 + hpR ** 4);
+  const lpCut = clamp(3400 * Math.pow(10, -wallDb / 52) * Math.exp(-dist / 42), 420, 3400);
+  const lpR = f / lpCut;
+  const lpMag = 1 / Math.sqrt(1 + lpR ** 4);
+  const rel = (f - fRes) / (fRes * 0.42);
+  const peak = 1 + 0.68 / (1 + rel * rel);
+  return clamp(hpMag * lpMag * peak, 0.0005, 2.2);
+}
+
+/**
+ * Process stereo Float32Array buffers in-place through Harmony's Pure Blood 0.0.26 WASM
+ * 8-Line Orthogonal Fast Walsh-Hadamard FDN Long Hall Reverb.
+ */
+export function processHadamardLongHall(left, right, sampleRate = 48000, rt60 = 3.2, wet = 0.78, dampHz = 4200, modDepth = 0.45) {
+  if (!left || !right) return 0;
+  const dsp = getBloodDspSync();
+  if (dsp) {
+    return dsp.hadamardFdnProcess(left, right, sampleRate, rt60, wet, dampHz, modDepth);
+  }
+  // Compact JS fallback when WASM is not yet loaded
+  const n = Math.min(left.length, right.length);
+  const sr = clamp(Number(sampleRate) || 48000, 8000, 96000);
+  const dL = Math.max(32, Math.floor(0.046 * sr));
+  const dR = Math.max(32, Math.floor(0.067 * sr));
+  const bL = new Float32Array(dL), bR = new Float32Array(dR);
+  const g = clamp(Math.pow(10, (-3 * 0.056) / Math.max(0.25, rt60)), 0.1, 0.98);
+  const a = clamp(1 - Math.exp((-TAU * dampHz) / sr), 0.02, 0.98);
+  const w = clamp(wet, 0, 1), dry = clamp(1 - w * 0.8, 0.14, 1);
+  let iL = 0, iR = 0, lpL = 0, lpR = 0;
+  for (let i = 0; i < n; i++) {
+    lpL += a * (bL[iL] - lpL);
+    lpR += a * (bR[iR] - lpR);
+    const tL = lpL * g, tR = lpR * g;
+    bL[iL] = clamp(left[i] * 0.5 + (tL + tR) * 0.707, -3, 3);
+    bR[iR] = clamp(right[i] * 0.5 + (tL - tR) * 0.707, -3, 3);
+    iL = (iL + 1) % dL;
+    iR = (iR + 1) % dR;
+    left[i] = clamp(left[i] * dry + tL * w, -0.96, 0.96);
+    right[i] = clamp(right[i] * dry + tR * w, -0.96, 0.96);
+  }
+  return n;
 }
 
 // ============================================================================
@@ -524,33 +593,67 @@ export function solveRoomAcoustics(spec = {}) {
   const brightness = clamp(totalWeight > 0 ? brightSum / totalWeight : 0.7, 0.05, 1);
   const hfCutHz = clamp(totalWeight > 0 ? hfCutSum / totalWeight : 6200, 850, 12800);
 
-  // Open-sky & unenclosed openings act as near-perfect acoustic absorbers (energy escapes!)
-  const escapeFrac = clamp(Math.max(open * 0.72, (1 - enclosure) * 0.85), 0, 0.96);
-  alphaLow = clamp(alphaLow * (1 - escapeFrac) + 0.985 * escapeFrac, 0.012, 0.992);
-  alphaMid = clamp(alphaMid * (1 - escapeFrac) + 0.99 * escapeFrac, 0.015, 0.995);
-  alphaHigh = clamp(alphaHigh * (1 - escapeFrac) + 0.995 * escapeFrac, 0.02, 0.996);
+  // Accelerate Eyring/Sabine 3-band RT60, air absorption, critical distance, Schroeder & wetMix in Pure Blood 0.0.26 WASM!
+  const dsp = getBloodDspSync();
+  const bloodSolved = dsp
+    ? dsp.solveRoomAcoustics(W, H, D, alphaLow, alphaMid, alphaHigh, scatter, open, enclosure, submerged, deep, tempC, humidity)
+    : null;
 
-  // ISO 9613-1 inspired air absorption coefficient m (Np/m) across 3 bands
-  const dryFactor = 1.32 - 0.58 * humidity;
-  const mLow = 0.00018 * dryFactor;
-  const mMid = 0.0014 * dryFactor;
-  const mHigh = 0.0092 * dryFactor;
+  let rt60Low, rt60Mid, rt60High, sabineRt60Mid, criticalDistance, schroederFreqHz, flutterRisk, predelaySec, wetMix;
+  if (bloodSolved) {
+    alphaLow = bloodSolved.alphaLow;
+    alphaMid = bloodSolved.alphaMid;
+    alphaHigh = bloodSolved.alphaHigh;
+    rt60Low = bloodSolved.rt60Low;
+    rt60Mid = bloodSolved.rt60Mid;
+    rt60High = bloodSolved.rt60High;
+    sabineRt60Mid = bloodSolved.sabineRt60Mid;
+    criticalDistance = Number(bloodSolved.criticalDistance.toFixed(3));
+    schroederFreqHz = Number(bloodSolved.schroederFreqHz.toFixed(1));
+    flutterRisk = bloodSolved.flutterRisk;
+    predelaySec = bloodSolved.predelaySec;
+    wetMix = bloodSolved.wetMix;
+  } else {
+    // Open-sky & unenclosed openings act as near-perfect acoustic absorbers (energy escapes!)
+    const escapeFrac = clamp(Math.max(open * 0.72, (1 - enclosure) * 0.85), 0, 0.96);
+    alphaLow = clamp(alphaLow * (1 - escapeFrac) + 0.985 * escapeFrac, 0.012, 0.992);
+    alphaMid = clamp(alphaMid * (1 - escapeFrac) + 0.99 * escapeFrac, 0.015, 0.995);
+    alphaHigh = clamp(alphaHigh * (1 - escapeFrac) + 0.995 * escapeFrac, 0.02, 0.996);
 
-  const eyring = (alpha, mAir) => {
-    const denom = -surfaceArea * Math.log(1 - clamp(alpha, 0.008, 0.996)) + 4 * mAir * volume;
-    return clamp((0.161 * volume) / Math.max(0.08, denom), 0.08, 12.0);
-  };
+    const dryFactor = 1.32 - 0.58 * humidity;
+    const mLow = 0.00018 * dryFactor;
+    const mMid = 0.0014 * dryFactor;
+    const mHigh = 0.0092 * dryFactor;
 
-  const deepMul = 1 + deep * 0.55;
-  // Outdoors / open-sky free-field escape: sound leaves the volume after 1-2 bounces
-  const openScale = 1 - open * 0.68;
-  const rt60Low = clamp(eyring(alphaLow, mLow) * deepMul * openScale, 0.09, 12.0);
-  const rt60Mid = clamp(eyring(alphaMid, mMid) * deepMul * openScale, 0.08, 10.5);
-  const rt60High = clamp(eyring(alphaHigh, mHigh) * deepMul * openScale * (submerged > 0 ? (1 - 0.65 * submerged) : 1), 0.06, 8.5);
-  const sabineRt60Mid = clamp((0.161 * volume) / Math.max(0.08, surfaceArea * alphaMid + 4 * mMid * volume), 0.08, 14.0);
+    const eyring = (alpha, mAir) => {
+      const denom = -surfaceArea * Math.log(1 - clamp(alpha, 0.008, 0.996)) + 4 * mAir * volume;
+      return clamp((0.161 * volume) / Math.max(0.08, denom), 0.08, 12.0);
+    };
 
-  const criticalDistance = Number((0.057 * Math.sqrt(volume / Math.max(0.08, rt60Mid))).toFixed(3));
-  const schroederFreqHz = Number((2000 * Math.sqrt(rt60Mid / Math.max(1, volume))).toFixed(1));
+    const deepMul = 1 + deep * 0.55;
+    const openScale = 1 - open * 0.68;
+    rt60Low = clamp(eyring(alphaLow, mLow) * deepMul * openScale, 0.09, 12.0);
+    rt60Mid = clamp(eyring(alphaMid, mMid) * deepMul * openScale, 0.08, 10.5);
+    rt60High = clamp(eyring(alphaHigh, mHigh) * deepMul * openScale * (submerged > 0 ? (1 - 0.65 * submerged) : 1), 0.06, 8.5);
+    sabineRt60Mid = clamp((0.161 * volume) / Math.max(0.08, surfaceArea * alphaMid + 4 * mMid * volume), 0.08, 14.0);
+
+    criticalDistance = Number((0.057 * Math.sqrt(volume / Math.max(0.08, rt60Mid))).toFixed(3));
+    schroederFreqHz = Number((2000 * Math.sqrt(rt60Mid / Math.max(1, volume))).toFixed(1));
+
+    const aspectRatio = Math.max(W, D) / Math.max(1.2, Math.min(W, D));
+    flutterRisk = clamp(
+      (1 - scatter) * (1 - alphaMid) * (1 - alphaHigh) * enclosure * (1 - open) * (0.72 + 0.28 * clamp((aspectRatio - 1) / 3, 0, 1)),
+      0,
+      1
+    );
+
+    predelaySec = clamp((meanFreePath / c) * 0.78, 0.004, 0.095);
+    const refl = clamp(1 - alphaMid, 0.02, 0.99);
+    const rtCurve = clamp(0.40 + Math.sqrt(rt60Mid) * 0.21, 0.45, 0.94);
+    const enclosedWet = Math.pow(enclosure, 1.15) * (0.27 + 0.53 * Math.pow(refl, 2.40)) * rtCurve;
+    const openFloor = 0.09 + 0.03 * refl;
+    wetMix = clamp(enclosedWet * (1 - open * 0.86) + openFloor * open, 0.08, 0.82);
+  }
 
   // Dominant axial (1,0,0), (0,1,0), (0,0,1), (2,0,0), (0,2,0), (0,0,2) + lowest tangential eigenmodes
   const modeCandidates = [
@@ -576,21 +679,6 @@ export function solveRoomAcoustics(spec = {}) {
       weight: Number(clamp(weight, 0.02, 1).toFixed(3)),
     };
   }).sort((a, b) => a.freqHz - b.freqHz);
-
-  // Flutter echo risk: parallel low-scatter, low-absorption walls (e.g., tiled corridors, steel rooms)
-  const aspectRatio = Math.max(W, D) / Math.max(1.2, Math.min(W, D));
-  const flutterRisk = clamp(
-    (1 - scatter) * (1 - alphaMid) * (1 - alphaHigh) * enclosure * (1 - open) * (0.72 + 0.28 * clamp((aspectRatio - 1) / 3, 0, 1)),
-    0,
-    1
-  );
-
-  const predelaySec = clamp((meanFreePath / c) * 0.78, 0.004, 0.095);
-  const wetMix = clamp(
-    Math.pow(enclosure, 1.35) * (1 - open * 0.85) * (0.24 + (1 - alphaMid) * 0.68) * clamp(0.45 + rt60Mid * 0.22, 0.35, 1.0),
-    0.04,
-    0.88
-  );
 
   return {
     dims: [Number(W.toFixed(2)), Number(H.toFixed(2)), Number(D.toFixed(2))],
@@ -620,6 +708,7 @@ export function solveRoomAcoustics(spec = {}) {
     flutterRisk: Number(flutterRisk.toFixed(3)),
     predelaySec: Number(predelaySec.toFixed(4)),
     wetMix: Number(wetMix.toFixed(3)),
+    bloodWasm: Boolean(bloodSolved),
   };
 }
 
@@ -766,8 +855,47 @@ export function synthesizePbrImpulseResponse(spec = {}, opts = {}) {
   const durationSec = clamp(Math.max(0.22, maxRt * 1.12), 0.22, maxDur);
   const n = Math.max(256, Math.floor(durationSec * sampleRate));
 
-  // Separate Early Reflections vs Late Diffuse Tail buffers so early wall reflections
-  // always stand out crisply above the diffuse tail (exact physical DRR / EDT behavior)
+  // Dominant low-frequency eigenmode resonators (top 3 axial modes) for physical room body
+  const axialModes = acoustics.eigenmodes
+    .filter(m => m.kind === 'axial' && m.freqHz >= 28 && m.freqHz <= 280)
+    .slice(0, 3);
+  const minDim = Math.min(acoustics.dims[0], acoustics.dims[1], acoustics.dims[2]);
+
+  // Fast-path: synthesize full 3-band Schroeder-diffused stereo PBR IR directly in Pure Blood 0.0.26 WASM!
+  const dsp = getBloodDspSync();
+  if (dsp && !opts.forceJs) {
+    const params16 = [
+      sampleRate,
+      acoustics.rt60Low,
+      acoustics.rt60Mid,
+      acoustics.rt60High,
+      acoustics.alphaMid,
+      acoustics.alphaHigh,
+      acoustics.scatter,
+      acoustics.enclosure,
+      acoustics.open,
+      acoustics.predelaySec,
+      acoustics.meanFreePath,
+      minDim,
+      acoustics.speedOfSound,
+      acoustics.flutterRisk,
+      acoustics.metalRing,
+      acoustics.wetMix,
+    ];
+    const channels = dsp.synthPbrIr(params16, taps, axialModes, n, opts.seed ?? 0x50425236);
+    if (channels) {
+      return {
+        channels,
+        sampleRate,
+        acoustics,
+        taps,
+        durationSec: channels[0].length / sampleRate,
+        bloodWasm: true,
+      };
+    }
+  }
+
+  // Seamless JS fallback when Blood WASM has not finished loading yet
   const earlyL = new Float32Array(n);
   const earlyR = new Float32Array(n);
   const lateL = new Float32Array(n);
@@ -775,7 +903,6 @@ export function synthesizePbrImpulseResponse(spec = {}, opts = {}) {
   const rng = makeRng(opts.seed ?? 0x50425236);
 
   // 1) Render 3-band frequency-dependent velvet-noise late diffuse tail
-  // 1-pole crossover frequencies: Low < 360 Hz, Mid 360..2800 Hz, High > 2800 Hz
   const aLowLP = 1 - Math.exp((-TAU * 360) / sampleRate);
   const aHighLP = 1 - Math.exp((-TAU * 2800) / sampleRate);
   const kLow = -6.907755 / Math.max(0.08, acoustics.rt60Low);
@@ -785,18 +912,10 @@ export function synthesizePbrImpulseResponse(spec = {}, opts = {}) {
   const preSamples = Math.min(n - 64, Math.floor(acoustics.predelaySec * sampleRate));
   const onsetTau = Math.max(0.008, (0.016 + 0.048 * (1 - acoustics.scatter)) * clamp(acoustics.meanFreePath / 6, 0.4, 2.2));
   const gridStep = Math.max(4, Math.floor(sampleRate / (1900 + 700 * acoustics.scatter)));
-  const lateScale = clamp(0.65 + 0.35 * acoustics.enclosure, 0.25, 1.0) * (1 - acoustics.open * 0.72);
-
-  // Dominant low-frequency eigenmode resonators (top 3 axial modes) for physical room body
-  const axialModes = acoustics.eigenmodes
-    .filter(m => m.kind === 'axial' && m.freqHz >= 28 && m.freqHz <= 280)
-    .slice(0, 3);
-  const modeGain = clamp((1 - acoustics.scatter * 0.7) * (1 - acoustics.open * 0.85) * 0.14, 0, 0.16);
-
-  // Flutter-echo modulation period from shortest dimension (parallel hard walls)
-  const minDim = Math.min(acoustics.dims[0], acoustics.dims[1], acoustics.dims[2]);
+  const lateScale = clamp(0.68 + 0.32 * acoustics.enclosure, 0.25, 1.0) * (1 - acoustics.open * 0.72);
+  const modeGain = clamp((1 - acoustics.scatter * 0.7) * (1 - acoustics.open * 0.85) * 0.15, 0, 0.18);
   const flutterStep = Math.max(32, Math.floor(((2 * minDim) / acoustics.speedOfSound) * sampleRate));
-  const flutterAmt = acoustics.flutterRisk * 0.26;
+  const flutterAmt = acoustics.flutterRisk * 0.28;
 
   // Metallic / ceramic micro-sheen resonators (only active for steel, duct, crystal, glazed tile)
   const ringGain = acoustics.metalRing > 0.06 ? clamp(acoustics.metalRing * 0.22, 0, 0.20) : 0;
@@ -913,11 +1032,11 @@ export function synthesizePbrImpulseResponse(spec = {}, opts = {}) {
     earlyE += earlyL[i] * earlyL[i] + earlyR[i] * earlyR[i];
     lateE += lateL[i] * lateL[i] + lateR[i] * lateR[i];
   }
-  const targetEarlyL2 = clamp(0.28 + 0.34 * (1 - acoustics.alphaMid) * acoustics.enclosure, 0.14, 0.65);
+  const targetEarlyL2 = clamp(0.34 + 0.42 * (1 - acoustics.alphaMid) * acoustics.enclosure, 0.16, 0.78);
   const targetLateL2 = clamp(
-    0.35 + 1.05 * acoustics.wetMix * clamp(Math.sqrt(acoustics.rt60Mid / 1.8), 0.35, 1.35),
-    0.22,
-    1.65
+    0.42 + 1.28 * acoustics.wetMix * clamp(Math.sqrt(acoustics.rt60Mid / 1.65), 0.36, 1.42),
+    0.24,
+    1.92
   );
   const eScale = earlyE > 1e-12 ? targetEarlyL2 / Math.sqrt(earlyE / 2) : 0;
   const lScale = lateE > 1e-12 ? targetLateL2 / Math.sqrt(lateE / 2) : 0;
@@ -1024,23 +1143,26 @@ export function createPbrConvolverRig(ctx, out, { compact = false, maxEntries = 
   if (!ctx || !out) {
     return {
       input: null,
+      wetInput: null,
       update: () => null,
       setWet: () => {},
       getAcoustics: () => null,
+      bloodWasmActive: () => isBloodDspReady(),
       dispose: () => {},
     };
   }
   let disposed = false;
   const input = ctx.createGain();
+  const wetInput = ctx.createGain();
   const dryGain = ctx.createGain();
   const wetGain = ctx.createGain();
-  dryGain.gain.value = 0.85;
-  wetGain.gain.value = 0.42;
+  dryGain.gain.value = 0.82;
+  wetGain.gain.value = 0.56;
   input.connect(dryGain);
   dryGain.connect(out);
   wetGain.connect(out);
 
-  const owned = [input, dryGain, wetGain];
+  const owned = [input, wetInput, dryGain, wetGain];
   const irCache = createPbrIrCache(ctx, { compact, maxEntries });
   let lastKey = null;
   let lastAcoustics = null;
@@ -1057,6 +1179,7 @@ export function createPbrConvolverRig(ctx, out, { compact = false, maxEntries = 
       const g = ctx.createGain();
       g.gain.value = 0;
       input.connect(conv);
+      wetInput.connect(conv);
       conv.connect(g);
       g.connect(wetGain);
       owned.push(conv, g);
@@ -1069,8 +1192,9 @@ export function createPbrConvolverRig(ctx, out, { compact = false, maxEntries = 
     lp.frequency.value = 4800;
     const d1 = ctx.createDelay ? ctx.createDelay(0.5) : null;
     const fb = ctx.createGain();
-    fb.gain.value = 0.45;
+    fb.gain.value = 0.52;
     input.connect(lp);
+    wetInput.connect(lp);
     if (d1) {
       d1.delayTime.value = 0.043;
       lp.connect(d1);
@@ -1098,7 +1222,7 @@ export function createPbrConvolverRig(ctx, out, { compact = false, maxEntries = 
     lastAcoustics = entry.acoustics;
     const wet = opts.wet != null ? clamp(Number(opts.wet), 0, 1) : entry.acoustics.wetMix;
     setParam(wetGain.gain, wet, 0.12);
-    setParam(dryGain.gain, clamp(1 - wet * 0.35, 0.35, 1), 0.12);
+    setParam(dryGain.gain, clamp(1 - wet * 0.40, 0.32, 1), 0.12);
 
     if (slots && entry.buffer && entry.key !== lastKey) {
       const nextSlot = 1 - activeSlot;
@@ -1133,10 +1257,12 @@ export function createPbrConvolverRig(ctx, out, { compact = false, maxEntries = 
 
   return {
     input,
+    wetInput,
     update,
     setWet,
     getAcoustics: () => lastAcoustics,
     cacheStats: () => irCache.stats(),
+    bloodWasmActive: () => isBloodDspReady(),
     dispose,
   };
 }
@@ -1169,6 +1295,60 @@ export function computeOcclusion(spec = {}) {
   const diffraction = clamp(Number(s.diffraction ?? s.openings ?? 0), 0, 1);
   const submerged = clamp(Number(s.submerged ?? 0), 0, 1);
   const distanceM = Math.max(0, Number(s.distanceM ?? 0));
+
+  // Pure Blood 0.0.26 WASM occlusion fast-path
+  const dsp = getBloodDspSync();
+  if (dsp) {
+    let totalThicknessM = 0;
+    const pairs = [];
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      const thick = clamp(Number(w.thicknessM ?? w.thickness ?? 0.25), 0.005, 8.0);
+      totalThicknessM += thick;
+      let matIdx = 5;
+      const rawMat = w.material ?? 'concrete_raw';
+      if (typeof rawMat === 'number' && Number.isFinite(rawMat)) {
+        matIdx = dsp.dungeonMatIndex(rawMat | 0);
+      } else if (typeof rawMat === 'string') {
+        const k = rawMat.trim().toLowerCase();
+        const canonical = PBR_ACOUSTIC_MATERIALS[k] ? k : (MATERIAL_ALIASES[k] || 'concrete_raw');
+        matIdx = MATERIAL_KEY_TO_INDEX[canonical] ?? 3;
+      } else if (rawMat && typeof rawMat === 'object') {
+        const found = PBR_MATERIAL_NAMES.findIndex(k => PBR_ACOUSTIC_MATERIALS[k] === rawMat);
+        matIdx = found >= 0 ? found : 3;
+      }
+      pairs.push([matIdx, thick]);
+    }
+    const r = dsp.computeOcclusion(pairs, diffraction, submerged, distanceM);
+    if (r) {
+      return {
+        occluded: r.occluded,
+        wallCount: walls.length,
+        totalThicknessM: Number(totalThicknessM.toFixed(3)),
+        diffraction,
+        submerged,
+        gain: Number(r.gain.toFixed(4)),
+        lowpassHz: Math.round(r.lowpassHz),
+        lowpassQ: Number(r.lowpassQ.toFixed(3)),
+        lowShelfHz: 220,
+        lowShelfDb: Number(r.lowShelfDb.toFixed(2)),
+        highShelfHz: 2800,
+        highShelfDb: Number(r.highShelfDb.toFixed(2)),
+        transmissionDb: {
+          low: Number(r.effLowDb.toFixed(2)),
+          mid: Number(r.effMidDb.toFixed(2)),
+          high: Number(r.effHighDb.toFixed(2)),
+        },
+        transmissionLinear: {
+          low: Number(r.tLow.toFixed(4)),
+          mid: Number(r.tMid.toFixed(4)),
+          high: Number(r.tHigh.toFixed(4)),
+        },
+        wetLeak: Number(r.wetLeak.toFixed(3)),
+        bloodWasm: true,
+      };
+    }
+  }
 
   let lossLowDb = 0;
   let lossMidDb = 0;
@@ -1291,6 +1471,8 @@ export default {
   resolvePbrMaterial,
   minnaertFrequency,
   minnaertRadiusMm,
+  paHornEqGain,
+  processHadamardLongHall,
   solveRoomAcoustics,
   computeImageSourceReflections,
   synthesizePbrImpulseResponse,
@@ -1298,4 +1480,7 @@ export default {
   createPbrConvolverRig,
   computeOcclusion,
   applyOcclusionToNodes,
+  readyBloodDsp,
+  isBloodDspReady,
+  getBloodDspSync,
 };
