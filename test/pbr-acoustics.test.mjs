@@ -170,13 +170,15 @@ test('48 kHz PBR Stereo Impulse Response synthesis matches solved 3-band RT60s, 
   assert.ok(mSteel.centroidHz > mCarpet.centroidHz * 1.5, `steel centroid (${mSteel.centroidHz.toFixed(0)} Hz) > carpet (${mCarpet.centroidHz.toFixed(0)} Hz)`);
   assert.ok(irPool.taps.length >= 10 && computeImageSourceReflections(poolSpec).length >= 10);
 
-  // Compact / 2019 iPad mode caps sampleRate & duration and LRU cache bounds memory
+  // Compact / 2019 iPad mode matches ctx.sampleRate (ConvolverNode spec), caps duration/taps & LRU bounds memory
   const ctx = new OfflineAudioContext({ sampleRate: SR });
   const cache = createPbrIrCache(ctx, { maxEntries: 3, compact: true });
   const e1 = cache.get(poolSpec);
   const e1Hit = cache.get(poolSpec);
   assert.equal(e1.key, e1Hit.key);
-  assert.ok(e1.sampleRate <= 24000 && e1.durationSec <= 2.45, `compact budget exceeded: sr=${e1.sampleRate}, dur=${e1.durationSec}`);
+  assert.ok(e1.sampleRate === SR && e1.durationSec <= 2.45 && e1.taps.length <= 10, `compact budget exceeded: sr=${e1.sampleRate}, dur=${e1.durationSec}, taps=${e1.taps.length}`);
+  const headlessCompact = createPbrIrCache(null, { maxEntries: 3, compact: true }).get(poolSpec);
+  assert.ok(headlessCompact.sampleRate <= 24000 && headlessCompact.durationSec <= 2.45);
   cache.get(carpetSpec);
   cache.get(steelSpec);
   cache.get({ width: 4, height: 3, depth: 5, material: 'wood_oak' });
@@ -375,4 +377,43 @@ test('Live 48 kHz weapon-ducking sidechain, PBR eigenmode coupling & aether-api 
   ]) {
     assert.ok(aetherApi[sym] != null, `aether-api missing re-export: ${sym}`);
   }
+});
+
+test('createPbrConvolverRig in compact mode always matches ctx.sampleRate (44100 Hz ConvolverNode spec)', () => {
+  const mkParam = (v = 0) => ({ value: v, setValueAtTime() {}, setTargetAtTime() {} });
+  const mkNode = () => ({ connect() {}, disconnect() {} });
+  const assignedRates = [];
+  const strictCtx44100 = {
+    sampleRate: 44100,
+    currentTime: 0,
+    createGain: () => ({ ...mkNode(), gain: mkParam(1) }),
+    createBuffer: (ch, len, sr) => ({
+      numberOfChannels: ch,
+      length: len,
+      sampleRate: sr,
+      copyToChannel() {},
+      getChannelData: () => new Float32Array(len),
+    }),
+    createConvolver: () => {
+      let _buf = null;
+      return {
+        ...mkNode(),
+        normalize: true,
+        get buffer() { return _buf; },
+        set buffer(b) {
+          if (b && b.sampleRate !== 44100) {
+            throw new Error(`NotSupportedError: buffer sample rate ${b.sampleRate} != context 44100 Hz`);
+          }
+          if (b) assignedRates.push(b.sampleRate);
+          _buf = b;
+        },
+      };
+    },
+  };
+  const rig = createPbrConvolverRig(strictCtx44100, mkNode(), { compact: true, maxEntries: 8 });
+  rig.update({ dims: [10, 4.5, 11], material: 'stone_ashlar' });
+  rig.update({ dims: [22, 9, 24], material: 'glazed_tile' });
+  assert.ok(assignedRates.length >= 2, 'should assign IR buffers to convolver');
+  assert.ok(assignedRates.every(r => r === 44100), `all buffers must match 44100 Hz, got ${assignedRates}`);
+  rig.dispose();
 });

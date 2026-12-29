@@ -983,7 +983,10 @@ export function createPbrIrCache(ctx, { maxEntries = 14, compact = false, sample
       return entry;
     }
     misses++;
-    const sr = opts.sampleRate || sampleRate || (isCompact ? Math.min(24000, ctx?.sampleRate || 24000) : (ctx?.sampleRate || 48000));
+    const ctxRate = Number(ctx?.sampleRate);
+    const sr = Number.isFinite(ctxRate) && ctxRate >= 12000
+      ? ctxRate
+      : (opts.sampleRate || sampleRate || (isCompact ? 24000 : 48000));
     const synth = synthesizePbrImpulseResponse(spec, { ...opts, compact: isCompact, sampleRate: sr });
     let buffer = null;
     if (ctx && typeof ctx.createBuffer === 'function') {
